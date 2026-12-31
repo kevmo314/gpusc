@@ -15,7 +15,6 @@ It's a shader compiler shader!
 ## Build
 
 ```bash
-# Auto-detects ROCm (builds .hsaco kernel) and/or CUDA (builds .cubin kernel); host gpusc has zero deps
 make
 
 # Override GPU compiler kernel architecture if needed
