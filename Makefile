@@ -37,6 +37,9 @@ $(B)/%: tests/%.cpp $(B)/runtime.o $(HDRS) | $(B)
 $(B)/ref_amdclang.hsaco: tests/ref_amdclang.hip | $(B)
 	$(ROCM_CXX) -x hip --cuda-device-only -nogpuinc -nogpulib --offload-arch=$(AMD_ARCH) -O3 $< -o $@
 
+$(B)/ref_nvcc.cubin: tests/ref_amdclang.hip | $(B)
+	$(NVCC) -x cu -cubin -O3 -use_fast_math -arch=$(CUDA_ARCH) $< -o $@
+
 test: all $(B)/test_rdna_exec
 	./$(B)/test_rdna_exec
 

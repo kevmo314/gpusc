@@ -53,7 +53,8 @@ struct HipRunner {
         if (ok && !sc.srv.empty())      ok = hipMemcpy(d_srv, sc.srv.data(), sc.srv.size() * 4, 1) == 0;
         if (ok && !sc.uav_init.empty()) ok = hipMemcpy(d_uav, sc.uav_init.data(), sc.uav_init.size() * 4, 1) == 0;
         if (ok) {
-            void* args[3] = {&d_cb, &d_srv, &d_uav};
+            void* d_res = nullptr;
+            void* args[4] = {&d_cb, &d_srv, &d_uav, &d_res};
             ok = hipModuleLaunchKernel(fn, (sc.nthreads + 63u) / 64u, 1, 1, 64, 1, 1, 0, nullptr, args, nullptr) == 0 && hipDeviceSynchronize() == 0;
         }
         got.resize(sc.uav_init.size());
@@ -134,7 +135,7 @@ int main() {
         std::vector<uint8_t> elf(gpusc_hsaco_size());
         for (size_t i = 0; i < cases.size(); ++i) {
             const auto& sc = cases[i];
-            size_t esz = gpusc_wrap_hsaco(GPUSC_TARGET_RDNA3, r3_gpu.data() + rr3_gpu[i].output_offset, rr3_gpu[i].output_bytes, rr3_gpu[i].num_vgprs, elf.data(), elf.size());
+            size_t esz = gpusc_wrap_hsaco(GPUSC_TARGET_RDNA3, r3_gpu.data() + rr3_gpu[i].output_offset, rr3_gpu[i].output_bytes, rr3_gpu[i].num_vgprs, rr3_gpu[i].lds_bytes, elf.data(), elf.size());
             std::vector<uint32_t> got;
             if (!esz || !runner.run(elf, sc, got)) { std::fprintf(stderr, "[FAIL] %s launch failed\n", sc.name.c_str()); fails++; continue; }
             float max_err = 0.0f; int bad_idx = -1;

@@ -27,7 +27,7 @@ typedef enum {
 typedef struct { uint32_t input_offset, input_size; } GpuscShaderJob;
 
 typedef struct {
-    uint32_t status, output_offset, output_bytes, shader_kind, num_instructions, num_vgprs, error_detail;
+    uint32_t status, output_offset, output_bytes, shader_kind, num_instructions, num_vgprs, lds_bytes, error_detail;
 } GpuscShaderResult;
 
 typedef struct {
@@ -51,7 +51,7 @@ GpuscStatus gpusc_compile_batch(
     uint8_t* packed_out, size_t packed_out_cap_bytes,
     GpuscShaderResult* results_out, GpuscBatchStats* stats_out);
 
-size_t gpusc_wrap_hsaco(GpuscTargetKind target, const uint8_t* code, size_t code_bytes, uint32_t num_vgprs, uint8_t* out_elf, size_t out_cap);
+size_t gpusc_wrap_hsaco(GpuscTargetKind target, const uint8_t* code, size_t code_bytes, uint32_t num_vgprs, uint32_t lds_bytes, uint8_t* out_elf, size_t out_cap);
 size_t gpusc_hsaco_size(void);
 size_t gpusc_wrap_cubin(GpuscTargetKind target, const uint8_t* sass_code, size_t code_bytes, uint32_t num_regs, uint8_t* out_elf, size_t out_cap);
 size_t gpusc_cubin_size(size_t code_bytes);

@@ -1,17 +1,29 @@
 #include <stdint.h>
+#ifdef __CUDACC__
+#define K __global__
+#define DEV __device__
+static DEV inline uint32_t gid_() { return blockIdx.x * blockDim.x + threadIdx.x; }
+static DEV inline float sinf_(float x) { return __sinf(x); }
+static DEV inline float sqrtf_(float x) { return sqrtf(x); }
+#else
 #define K __attribute__((global))
-#define F4 struct { float x, y, z, w; }
-static __attribute__((device)) inline float fmaxf_(float a, float b) { return a > b ? a : b; }
-static __attribute__((device)) inline float fminf_(float a, float b) { return a < b ? a : b; }
-static __attribute__((device)) inline float sat_(float x) { return fmaxf_(0.0f, fminf_(1.0f, x)); }
-static __attribute__((device)) inline uint32_t gid_() {
+#define DEV __attribute__((device))
+static DEV inline uint32_t gid_() {
     return __builtin_amdgcn_workgroup_id_x() * __builtin_amdgcn_workgroup_size_x() + __builtin_amdgcn_workitem_id_x();
 }
+static DEV inline float sinf_(float x) { return __builtin_sinf(x); }
+static DEV inline float sqrtf_(float x) { return __builtin_sqrtf(x); }
+#endif
+static DEV inline float fmaxf_(float a, float b) { return a > b ? a : b; }
+static DEV inline float fminf_(float a, float b) { return a < b ? a : b; }
+static DEV inline float sat_(float x) { return fmaxf_(0.0f, fminf_(1.0f, x)); }
+static DEV inline float aces_(float x) { return sat_((x*(2.51f*x + 0.03f)) / (x*(2.43f*x + 0.59f) + 0.14f)); }
+static DEV inline void nrm_(float& x, float& y, float& z) { float l = sqrtf_(x*x+y*y+z*z); x/=l; y/=l; z/=l; }
 
 extern "C" K void ref_sine_affine(const float* cb, const float* srv, float* uav) {
     uint32_t i = gid_(); uint32_t n = *(const uint32_t*)(cb + 2);
     if (i >= n) return;
-    uav[i] = __builtin_sinf(srv[i]) * cb[0] + cb[1];
+    uav[i] = sinf_(srv[i]) * cb[0] + cb[1];
 }
 extern "C" K void ref_matrix_skinning(const float* cb, const float* srv, float* uav) {
     uint32_t i = gid_(); uint32_t n = *(const uint32_t*)(cb + 16);
@@ -27,17 +39,15 @@ extern "C" K void ref_bloom_threshold(const float* cb, const float* srv, float* 
     float soft = fmaxf_(0.0f, fminf_(2.0f * cb[1], br - cb[0] + cb[1]));
     soft = (soft * soft) / (4.0f * cb[1] + 1e-5f);
     float c = fmaxf_(soft, br - cb[0]) / fmaxf_(br, 1e-5f);
-    auto aces = [](float x) { return sat_((x*(2.51f*x + 0.03f)) / (x*(2.43f*x + 0.59f) + 0.14f)); };
-    uav[i*4] = aces(r + r*c*0.25f); uav[i*4+1] = aces(g + g*c*0.25f); uav[i*4+2] = aces(b + b*c*0.25f); uav[i*4+3] = 1.0f;
+    uav[i*4] = aces_(r + r*c*0.25f); uav[i*4+1] = aces_(g + g*c*0.25f); uav[i*4+2] = aces_(b + b*c*0.25f); uav[i*4+3] = 1.0f;
 }
 extern "C" K void ref_lighting_pbr(const float* cb, const float* srv, float* uav) {
     uint32_t i = gid_(); uint32_t n = *(const uint32_t*)(cb + 14);
     if (i >= n) return;
-    auto nrm = [](float& x, float& y, float& z) { float l = __builtin_sqrtf(x*x+y*y+z*z); x/=l; y/=l; z/=l; };
-    float nx=srv[i*4], ny=srv[i*4+1], nz=srv[i*4+2]; nrm(nx,ny,nz);
-    float lx=cb[0], ly=cb[1], lz=cb[2]; nrm(lx,ly,lz);
-    float vx=cb[4], vy=cb[5], vz=cb[6]; nrm(vx,vy,vz);
-    float hx=lx+vx, hy=ly+vy, hz=lz+vz; nrm(hx,hy,hz);
+    float nx=srv[i*4], ny=srv[i*4+1], nz=srv[i*4+2]; nrm_(nx,ny,nz);
+    float lx=cb[0], ly=cb[1], lz=cb[2]; nrm_(lx,ly,lz);
+    float vx=cb[4], vy=cb[5], vz=cb[6]; nrm_(vx,vy,vz);
+    float hx=lx+vx, hy=ly+vy, hz=lz+vz; nrm_(hx,hy,hz);
     float nl = fmaxf_(nx*lx+ny*ly+nz*lz, 0.0f), nv = fmaxf_(nx*vx+ny*vy+nz*vz, 0.001f);
     float nh = fmaxf_(nx*hx+ny*hy+nz*hz, 0.0f), vh = fmaxf_(vx*hx+vy*hy+vz*hz, 0.0f);
     float r = cb[12], m = cb[13], a = fmaxf_(r*r, 0.001f), a2 = a*a;
@@ -65,11 +75,11 @@ extern "C" K void ref_sdf_raymarch(const float* cb, const float* srv, float* uav
     uint32_t i = gid_(); uint32_t n = *(const uint32_t*)(cb + 8), ms = *(const uint32_t*)(cb + 9);
     if (i >= n) return;
     float rx = srv[i*4], ry = srv[i*4+1], rz = srv[i*4+2];
-    float l = __builtin_sqrtf(rx*rx+ry*ry+rz*rz); rx/=l; ry/=l; rz/=l;
+    float l = sqrtf_(rx*rx+ry*ry+rz*rz); rx/=l; ry/=l; rz/=l;
     float t = 0.0f;
     for (uint32_t s = 0; s < ms; ++s) {
         float px = cb[0]+rx*t - cb[4], py = cb[1]+ry*t - cb[5], pz = cb[2]+rz*t - cb[6];
-        float sdf = __builtin_sqrtf(px*px+py*py+pz*pz) - cb[7];
+        float sdf = sqrtf_(px*px+py*py+pz*pz) - cb[7];
         t += fmaxf_(sdf, 0.0f);
         if (sdf < 0.001f || t > 100.0f) break;
     }

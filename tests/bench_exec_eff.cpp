@@ -35,7 +35,8 @@ struct HipApi {
     }
 
     double time_kernel(void* fn, void* d_cb, void* d_srv, void* d_uav, uint32_t N, int iters = 200) {
-        void* args[3] = {&d_cb, &d_srv, &d_uav};
+        void* d_res = nullptr;
+        void* args[4] = {&d_cb, &d_srv, &d_uav, &d_res};
         uint32_t gx = (N + 63u) / 64u;
         for (int w = 0; w < 5; ++w)
             hipModuleLaunchKernel(fn, gx, 1, 1, 64, 1, 1, 0, nullptr, args, nullptr);
@@ -93,7 +94,7 @@ int main() {
         GpuscShaderJob job = {0, uint32_t(dxil.size())};
         GpuscShaderResult res{};
         gpusc_compile_batch(ctx, GPUSC_TARGET_RDNA3, dxil.data(), dxil.size(), &job, 1, out.data(), out.size(), &res, nullptr);
-        gpusc_wrap_hsaco(GPUSC_TARGET_RDNA3, out.data() + res.output_offset, res.output_bytes, res.num_vgprs, elf.data(), elf.size());
+        gpusc_wrap_hsaco(GPUSC_TARGET_RDNA3, out.data() + res.output_offset, res.output_bytes, res.num_vgprs, res.lds_bytes, elf.data(), elf.size());
 
         void *gmod = nullptr, *gfn = nullptr, *rfn = nullptr;
         hip.hipModuleLoadData(&gmod, elf.data());

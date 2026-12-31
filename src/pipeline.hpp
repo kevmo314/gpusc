@@ -4,7 +4,7 @@
 
 namespace gpusc {
 
-static constexpr uint32_t AUTO_TMP_CAP = 24576;
+static constexpr uint32_t AUTO_TMP_CAP = 196608;
 
 struct Scratch {
     IrState ir;
@@ -17,9 +17,10 @@ struct Scratch {
         res = {};
         if (!job.input_size) { res.status = GPUSC_ERR_INVALID_ARG; return GPUSC_ERR_INVALID_ARG; }
 
-        ir.ver = ir.nty = ir.nfn = ir.nval = ir.nbb = ir.ninst = ir.nmd = ir.md_ep = ir.md_res = ir.nres = ir.nbi = ir.err_det = 0;
+        ir.ver = ir.nty = ir.nfn = ir.nval = ir.nbb = ir.ninst = ir.nop = ir.ncp = ir.nmd = ir.md_ep = ir.md_res = ir.nres = ir.nbi = ir.err_det = 0;
         ir.nt[0] = ir.nt[1] = ir.nt[2] = 1; ir.ep_fn = -1;
-        ir.nhdl = ir.nagg = ir.max_reg = ir.rpo_n = 0; ir.has_backedge = false;
+        ir.nhdl = ir.nagg = ir.max_reg = ir.rpo_n = ir.lds_bytes = ir.alloca_bytes = ir.cglob_bytes = ir.next_slot = 0;
+        ir.has_backedge = ir.has_barrier = ir.has_lds = ir.has_alloca = ir.has_cglob = false;
 
         GpuscStatus st = parse_dxbc(in_buf + job.input_offset, job.input_size, ir.dxbc);
         if (st == GPUSC_OK) st = ir.decode_dxil();
@@ -40,8 +41,12 @@ struct Scratch {
                 for (uint32_t i = 0, nw = out_len >> 2; i < nw; ++i) d32[i] = s32[i];
             }
         }
+        uint32_t tot_lds = ir.lds_bytes;
+        if (ir.alloca_bytes) tot_lds = ((tot_lds + 7u) & ~7u) + ir.alloca_bytes * ir.nt[0] * ir.nt[1] * ir.nt[2];
+        if (target >= GPUSC_TARGET_SM75 && ir.cglob_bytes) tot_lds = ((tot_lds + 7u) & ~7u) + ir.cglob_bytes;
+        if (st == GPUSC_OK && tot_lds > 65536u) st = GPUSC_ERR_OUT_OF_SCRATCH;
         res = {uint32_t(st), st == GPUSC_OK ? final_off : 0u, st == GPUSC_OK ? out_len : 0u,
-               ir.dxbc.kind, ir.ninst, ir.max_reg, st == GPUSC_OK ? 0u : ir.err_det};
+               ir.dxbc.kind, ir.ninst, ir.max_reg, st == GPUSC_OK ? tot_lds : 0u, st == GPUSC_OK ? 0u : ir.err_det};
         return st;
     }
 };

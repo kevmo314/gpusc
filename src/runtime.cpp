@@ -21,8 +21,8 @@ __asm__(
     ".previous\n");
 extern "C" const uint8_t _gpusc_rdna_elf_bin[];
 extern "C" const uint8_t _gpusc_sass_elf_bin[];
-static constexpr size_t RDNA_PRE = 2304, RDNA_TEXT = 8832, RDNA_SUF = 2032, RDNA_TOT = RDNA_PRE + RDNA_TEXT + RDNA_SUF;
-static constexpr size_t SASS_PRE = 0x700, SASS_SUF = 1064, SASS_PH_OFF = 0x380;
+static constexpr size_t RDNA_PRE = 2304, RDNA_TEXT = 33408, RDNA_SUF = 2032, RDNA_TOT = RDNA_PRE + RDNA_TEXT + RDNA_SUF;
+static constexpr size_t SASS_PRE = 0x780, SASS_SUF = 1064, SASS_PH_OFF = 0x380;
 
 struct GpuBuf  { uint64_t ptr = 0; size_t cap = 0; };
 struct HostBuf { void*    ptr = nullptr; size_t cap = 0; };
@@ -293,8 +293,8 @@ GpuscStatus gpusc_compile_batch(
     return GPUSC_OK;
 }
 
-size_t gpusc_wrap_hsaco(GpuscTargetKind target, const uint8_t* code, size_t code_bytes, uint32_t num_vgprs, uint8_t* out_elf, size_t out_cap) {
-    if (!code || !out_elf || target > GPUSC_TARGET_RDNA4 || (code_bytes & 3u) || code_bytes > RDNA_TEXT || out_cap < RDNA_TOT) return 0;
+size_t gpusc_wrap_hsaco(GpuscTargetKind target, const uint8_t* code, size_t code_bytes, uint32_t num_vgprs, uint32_t lds_bytes, uint8_t* out_elf, size_t out_cap) {
+    if (!code || !out_elf || target > GPUSC_TARGET_RDNA4 || (code_bytes & 3u) || code_bytes > RDNA_TEXT || lds_bytes > 65536u || out_cap < RDNA_TOT) return 0;
     std::memcpy(out_elf, _gpusc_rdna_elf_bin, RDNA_PRE);
     std::memcpy(out_elf + RDNA_PRE, code, code_bytes);
     uint32_t nop = (target == GPUSC_TARGET_RDNA2) ? 0xBF800000u : 0xBF9F0000u;
@@ -302,9 +302,13 @@ size_t gpusc_wrap_hsaco(GpuscTargetKind target, const uint8_t* code, size_t code
     std::memcpy(out_elf + RDNA_PRE + RDNA_TEXT, _gpusc_rdna_elf_bin + RDNA_PRE, RDNA_SUF);
     static constexpr uint8_t MACH[3] = {0x36, 0x41, 0x48}; // gfx1030, gfx1100, gfx1200
     out_elf[0x30] = MACH[target];
-    if (target == GPUSC_TARGET_RDNA2) { uint32_t r3; std::memcpy(&r3, out_elf + 0x86C, 4); r3 &= ~0x0FF0u; std::memcpy(out_elf + 0x86C, &r3, 4); }
-    uint32_t vg = (num_vgprs && num_vgprs <= 128u) ? num_vgprs : 128u, gran = vg > 8u ? ((vg + 7u) / 8u - 1u) : 0u;
-    out_elf[0x870] = uint8_t((out_elf[0x870] & 0xC0u) | (gran & 0x3Fu));
+    uint32_t lds_a = (lds_bytes + 511u) & ~511u;
+    put_u32(out_elf, 0x880, lds_a);
+    uint8_t lds_be[4] = {uint8_t(lds_a >> 24), uint8_t(lds_a >> 16), uint8_t(lds_a >> 8), uint8_t(lds_a)};
+    std::memcpy(out_elf + 0x60B, lds_be, 4);
+    if (target == GPUSC_TARGET_RDNA2) { uint32_t r3; std::memcpy(&r3, out_elf + 0x8AC, 4); r3 &= ~0x0FF0u; std::memcpy(out_elf + 0x8AC, &r3, 4); }
+    uint32_t vg = (num_vgprs && num_vgprs <= 256u) ? num_vgprs : 128u, gran = vg > 8u ? ((vg + 7u) / 8u - 1u) : 0u;
+    out_elf[0x8B0] = uint8_t((out_elf[0x8B0] & 0xC0u) | (gran & 0x3Fu));
     return RDNA_TOT;
 }
 size_t gpusc_hsaco_size(void) { return RDNA_TOT; }
@@ -323,10 +327,10 @@ size_t gpusc_wrap_cubin(GpuscTargetKind target, const uint8_t* code, size_t code
     uint32_t sm = SM[target - GPUSC_TARGET_SM75], regs = (num_regs >= 8u && num_regs <= 255u) ? num_regs : 32u;
     std::memcpy(out_elf, _gpusc_sass_elf_bin, SASS_PRE);
     std::memcpy(out_elf + SASS_PRE, code, code_bytes);
-    uint32_t last_exit = 0;
+    uint32_t first_exit = 0, last_exit = 0; bool any_exit = false;
     for (size_t off = 0; off + 16 <= code_bytes; off += 16) {
         uint64_t lo; std::memcpy(&lo, code + off, 8);
-        if ((lo & 0xFFFull) == 0x94Dull) last_exit = uint32_t(off);
+        if ((lo & 0xFFFull) == 0x94Dull) { if (!any_exit) { first_exit = uint32_t(off); any_exit = true; } last_exit = uint32_t(off); }
     }
     for (size_t off = code_bytes; off < csz; off += 16) {
         put_u64(out_elf, SASS_PRE + off, 0x0000000000007918ull);
@@ -340,13 +344,14 @@ size_t gpusc_wrap_cubin(GpuscTargetKind target, const uint8_t* code, size_t code
     put_u32(out_elf, 0x30, 0x06000004u | (sm << 8));
     put_u64(out_elf, 0x288 + 8 * 24 + 16, csz); // sym[8] gpusc_main st_size
     put_u32(out_elf, 0x494 + 8, regs);          // EIATTR_REGCOUNT in .nv.info
-    put_u32(out_elf, 0x520, last_exit);         // EIATTR_EXIT_INSTR_OFFSETS
+    put_u32(out_elf, 0x538, first_exit);        // EIATTR_EXIT_INSTR_OFFSETS[0]
+    put_u32(out_elf, 0x53C, last_exit);         // EIATTR_EXIT_INSTR_OFFSETS[1]
     put_u64(suf, 13 * 64 + 32, csz);            // SH[13] .text.gpusc_main sh_size
     put_u32(suf, 13 * 64 + 44, (regs << 24) | 8u);
     put_u64(suf, SASS_PH_OFF + 0 * 56 + 8, phoff);
     put_u64(suf, SASS_PH_OFF + 2 * 56 + 8, phoff);
-    put_u64(suf, SASS_PH_OFF + 1 * 56 + 32, (SASS_PRE - 0x568) + csz);
-    put_u64(suf, SASS_PH_OFF + 1 * 56 + 40, (SASS_PRE - 0x568) + csz);
+    put_u64(suf, SASS_PH_OFF + 1 * 56 + 32, (SASS_PRE - 0x580) + csz);
+    put_u64(suf, SASS_PH_OFF + 1 * 56 + 40, (SASS_PRE - 0x580) + csz);
     return tot;
 }
 

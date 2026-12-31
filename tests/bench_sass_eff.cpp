@@ -46,7 +46,8 @@ struct CudaApi {
     }
 
     double time_kernel(void* fn, uint64_t d_cb, uint64_t d_srv, uint64_t d_uav, uint32_t N, int iters = 200) {
-        void* args[4] = {&d_cb, &d_srv, &d_uav, &N};
+        uint64_t d_res = 0;
+        void* args[5] = {&d_cb, &d_srv, &d_uav, &N, &d_res};
         uint32_t gx = (N + 63u) / 64u;
         for (int w = 0; w < 5; ++w) cuLaunchKernel(fn, gx, 1, 1, 64, 1, 1, 0, nullptr, args, nullptr);
         cuCtxSynchronize();

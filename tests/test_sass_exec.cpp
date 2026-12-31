@@ -70,8 +70,8 @@ struct CudaApi {
         if (ok && !sc.srv.empty())      ok = cuMemcpyHtoD(d_srv, sc.srv.data(), sc.srv.size() * 4) == 0;
         if (ok && !sc.uav_init.empty()) ok = cuMemcpyHtoD(d_uav, sc.uav_init.data(), sc.uav_init.size() * 4) == 0;
         if (ok) {
-            uint32_t cnt = sc.nthreads;
-            void* args[4] = {&d_cb, &d_srv, &d_uav, &cnt};
+            uint32_t cnt = sc.nthreads; uint64_t d_res = 0;
+            void* args[5] = {&d_cb, &d_srv, &d_uav, &cnt, &d_res};
             ok = cuLaunchKernel(fn, (sc.nthreads + 63u) / 64u, 1, 1, 64, 1, 1, 0, nullptr, args, nullptr) == 0 && cuCtxSynchronize() == 0;
         }
         got.resize(sc.uav_init.size());

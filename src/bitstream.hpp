@@ -29,7 +29,7 @@ HD GpuscStatus parse_dxbc(const uint8_t* d, uint32_t sz, Dxbc& o) {
     return o.bc ? GPUSC_OK : GPUSC_ERR_NO_DXIL_PART;
 }
 
-static constexpr uint32_t MAX_AOPS = 24, MAX_ABBREVS = 32, MAX_BI = 12, MAX_ROPS = 48;
+static constexpr uint32_t MAX_AOPS = 24, MAX_ABBREVS = 32, MAX_BI = 12, MAX_ROPS = 256;
 struct AbbrevOp    { uint8_t kind, val; };
 struct AbbrevDef   { uint8_t n; AbbrevOp ops[MAX_AOPS]; };
 struct AbbrevTable { uint32_t n; AbbrevDef defs[MAX_ABBREVS]; };
