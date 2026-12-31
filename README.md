@@ -43,16 +43,7 @@ make build/ref_amdclang.hsaco build/bench_exec_eff && ./build/bench_exec_eff   #
 
 ## Emitted RDNA3 Shader Efficiency
 
-Measured over 4,194,304 threads (200 iterations) on an AMD Radeon RX 7900 XTX against equivalent kernels compiled with `amdclang++ -O3 -ffast-math --offload-arch=gfx1100`:
-
-| Shader | Code Size | VGPRs | `gpusc` | AMD LLVM `-O3` | Efficiency |
-|---|---:|---:|---:|---:|---:|
-| `cs_sdf_raymarch` | 844 B | 28 | 0.069 ms | 0.089 ms | **129.6%** |
-| `cs_sine_affine` | 348 B | 13 | 0.025 ms | 0.027 ms | **106.1%** |
-| `cs_matrix_skinning` | 696 B | 30 | 0.165 ms | 0.169 ms | **102.2%** |
-| `cs_bloom_threshold` | 1,248 B | 19 | 0.183 ms | 0.181 ms | **99.2%** |
-| `cs_lighting_pbr` | 1,556 B | 28 | 0.172 ms | 0.168 ms | **97.5%** |
-| `cs_mandelbrot` | 620 B | 22 | 0.107 ms | 0.069 ms | **64.1%** |
+![Emitted RDNA3 Shader Efficiency](docs/efficiency.svg)
 
 ## Test Suite Compliance
 
