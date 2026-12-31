@@ -10,7 +10,7 @@ GPU-accelerated bulk DXIL-to-native-ISA shader compiler
 
 I was inspired by [gpucc](https://github.com/kklemon/gpucc), could you do the same for shader compilation? Shaders are typically massively parallel (there are a lot of them per video game) and you already have a GPU available to play games on. While investigating how to speed up shader compilation in some of my favorite games (ahem GTA 6) I wondered if a similar approach was viable.
 
-It's a shader compiler shader!
+It's a shader compiler shader! Ok fine it's a shader compiler kernel. That doesn't sound as cool though :(
 
 ## Build
 
