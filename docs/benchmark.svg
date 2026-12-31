@@ -1,60 +1,45 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 560" width="900" height="560" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
-<rect width="900" height="560" rx="12" fill="#0f172a"/>
-<text x="24" y="34" fill="#f8fafc" font-size="18" font-weight="700">gpusc End-to-End Bulk Shader Compilation Throughput (Log Scale)</text>
-<text x="24" y="54" fill="#94a3b8" font-size="12">16,384 compute DXIL shaders (incl. H2D upload + GPU compile + compacted D2H) vs native CPU compilers</text>
-<line x1="278.0" y1="66" x2="278.0" y2="514" stroke="#1e293b" stroke-width="1"/>
-<text x="278.0" y="532" fill="#64748b" font-size="11" text-anchor="middle">10</text>
-<line x1="357.1" y1="66" x2="357.1" y2="514" stroke="#1e293b" stroke-width="1"/>
-<text x="357.1" y="532" fill="#64748b" font-size="11" text-anchor="middle">100</text>
-<line x1="436.1" y1="66" x2="436.1" y2="514" stroke="#1e293b" stroke-width="1"/>
-<text x="436.1" y="532" fill="#64748b" font-size="11" text-anchor="middle">1k</text>
-<line x1="515.2" y1="66" x2="515.2" y2="514" stroke="#1e293b" stroke-width="1"/>
-<text x="515.2" y="532" fill="#64748b" font-size="11" text-anchor="middle">10k</text>
-<line x1="594.3" y1="66" x2="594.3" y2="514" stroke="#1e293b" stroke-width="1"/>
-<text x="594.3" y="532" fill="#64748b" font-size="11" text-anchor="middle">100k</text>
-<line x1="673.4" y1="66" x2="673.4" y2="514" stroke="#1e293b" stroke-width="1"/>
-<text x="673.4" y="532" fill="#64748b" font-size="11" text-anchor="middle">1M</text>
-<text x="491.5" y="550" fill="#94a3b8" font-size="11" text-anchor="middle">Shaders / second (higher is better, log10 scale)</text>
-<text x="268" y="92.4" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">gpusc — RX 7900 XTX (RDNA3, E2E)</text>
-<rect x="278" y="77.4" width="409.1" height="20.8" rx="4" fill="#ef4444"/>
-<text x="695.1" y="92.4" fill="#f8fafc" font-size="11.5" font-weight="600">1,492,031 sh/s  (2.22M kern)</text>
-<text x="268" y="123.9" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">gpusc — RX 7900 XTX (PTX, E2E)</text>
-<rect x="278" y="108.9" width="401.9" height="20.8" rx="4" fill="#f97316"/>
-<text x="687.9" y="123.9" fill="#f8fafc" font-size="11.5" font-weight="600">1,207,661 sh/s  (1.85M kern)</text>
-<text x="268" y="155.5" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">gpusc — RX 7900 XTX (RDNA3 interleaved)</text>
-<rect x="278" y="140.5" width="392.7" height="20.8" rx="4" fill="#fb7185"/>
-<text x="678.7" y="155.5" fill="#f8fafc" font-size="11.5" font-weight="600">925,518 sh/s</text>
-<text x="268" y="187.1" fill="#cbd5e1" font-size="12" font-weight="400" text-anchor="end">gpusc — Host CPU 24T (RDNA3)</text>
-<rect x="278" y="172.1" width="379.6" height="20.8" rx="4" fill="#38bdf8"/>
-<text x="665.6" y="187.1" fill="#cbd5e1" font-size="11.5" font-weight="400">631,164 sh/s</text>
-<text x="268" y="218.7" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">gpusc — RTX 4090 (RDNA3, E2E)</text>
-<rect x="278" y="203.7" width="366.5" height="20.8" rx="4" fill="#22c55e"/>
-<text x="652.5" y="218.7" fill="#f8fafc" font-size="11.5" font-weight="600">431,819 sh/s  (2.07M kern)</text>
-<text x="268" y="250.2" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">gpusc — RTX 4090 (PTX, E2E)</text>
-<rect x="278" y="235.2" width="354.2" height="20.8" rx="4" fill="#4ade80"/>
-<text x="640.2" y="250.2" fill="#f8fafc" font-size="11.5" font-weight="600">301,115 sh/s  (1.24M kern)</text>
-<text x="268" y="281.8" fill="#cbd5e1" font-size="12" font-weight="400" text-anchor="end">Valve dxil-spirv (CPU 24T)</text>
-<rect x="278" y="266.8" width="309.8" height="20.8" rx="4" fill="#818cf8"/>
-<text x="595.8" y="281.8" fill="#cbd5e1" font-size="11.5" font-weight="400">82,712 sh/s</text>
-<text x="268" y="313.4" fill="#cbd5e1" font-size="12" font-weight="400" text-anchor="end">AMD amdxc64.dll DX12 (warm cache, 1T)</text>
-<rect x="278" y="298.4" width="256.5" height="20.8" rx="4" fill="#94a3b8"/>
-<text x="542.5" y="313.4" fill="#cbd5e1" font-size="11.5" font-weight="400">17,535 sh/s</text>
-<text x="268" y="344.9" fill="#cbd5e1" font-size="12" font-weight="400" text-anchor="end">Valve dxil-spirv (CPU 1T)</text>
-<rect x="278" y="329.9" width="224.9" height="20.8" rx="4" fill="#6366f1"/>
-<text x="510.9" y="344.9" fill="#cbd5e1" font-size="11.5" font-weight="400">6,989 sh/s</text>
-<text x="268" y="376.5" fill="#cbd5e1" font-size="12" font-weight="400" text-anchor="end">AMD amdxc64.dll DX12 (cold, CPU 24T)</text>
-<rect x="278" y="361.5" width="160.2" height="20.8" rx="4" fill="#64748b"/>
-<text x="446.2" y="376.5" fill="#cbd5e1" font-size="11.5" font-weight="400">1,061 sh/s</text>
-<text x="268" y="408.1" fill="#cbd5e1" font-size="12" font-weight="400" text-anchor="end">AMD amdxc64.dll DX12 (cold, CPU 1T)</text>
-<rect x="278" y="393.1" width="98.1" height="20.8" rx="4" fill="#64748b"/>
-<text x="384.1" y="408.1" fill="#cbd5e1" font-size="11.5" font-weight="400">174 sh/s</text>
-<text x="268" y="439.7" fill="#cbd5e1" font-size="12" font-weight="400" text-anchor="end">AMD amdvlk64.dll LLPC (Vulkan, CPU 1T)</text>
-<rect x="278" y="424.7" width="84.8" height="20.8" rx="4" fill="#64748b"/>
-<text x="370.8" y="439.7" fill="#cbd5e1" font-size="11.5" font-weight="400">118 sh/s</text>
-<text x="268" y="471.2" fill="#cbd5e1" font-size="12" font-weight="400" text-anchor="end">Microsoft dxc.exe (CPU 12T)</text>
-<rect x="278" y="456.2" width="76.2" height="20.8" rx="4" fill="#475569"/>
-<text x="362.2" y="471.2" fill="#cbd5e1" font-size="11.5" font-weight="400">92 sh/s</text>
-<text x="268" y="502.8" fill="#cbd5e1" font-size="12" font-weight="400" text-anchor="end">Microsoft dxc.exe (CPU 1T)</text>
-<rect x="278" y="487.8" width="13.9" height="20.8" rx="4" fill="#475569"/>
-<text x="299.9" y="502.8" fill="#cbd5e1" font-size="11.5" font-weight="400">15 sh/s</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 820 410" width="820" height="410" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
+<rect width="820" height="410" rx="12" fill="#0f172a"/>
+<text x="24" y="34" fill="#f8fafc" font-size="16" font-weight="700">End-to-End Bulk Shader Compilation Throughput (log scale, higher is better)</text>
+<text x="24" y="54" fill="#94a3b8" font-size="12">16,384 DXIL compute shaders -> direct RDNA3 / NVIDIA SASS binary machine code (zero SPIR-V, zero PTX/JIT)</text>
+<line x1="302.5" y1="68" x2="302.5" y2="372" stroke="#1e293b" stroke-width="1"/>
+<text x="302.5" y="392" fill="#64748b" font-size="11" text-anchor="middle">100 sh/s</text>
+<line x1="394.1" y1="68" x2="394.1" y2="372" stroke="#1e293b" stroke-width="1"/>
+<text x="394.1" y="392" fill="#64748b" font-size="11" text-anchor="middle">1k sh/s</text>
+<line x1="485.6" y1="68" x2="485.6" y2="372" stroke="#1e293b" stroke-width="1"/>
+<text x="485.6" y="392" fill="#64748b" font-size="11" text-anchor="middle">10k sh/s</text>
+<line x1="577.1" y1="68" x2="577.1" y2="372" stroke="#1e293b" stroke-width="1"/>
+<text x="577.1" y="392" fill="#64748b" font-size="11" text-anchor="middle">100k sh/s</text>
+<line x1="668.6" y1="68" x2="668.6" y2="372" stroke="#1e293b" stroke-width="1"/>
+<text x="668.6" y="392" fill="#64748b" font-size="11" text-anchor="middle">1M sh/s</text>
+<text x="263" y="91.0" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">gpusc (RX 7900 XTX -> RDNA3)</text>
+<rect x="275" y="76.0" width="409.0" height="20" rx="4" fill="#22c55e"/>
+<text x="692.0" y="90.5" fill="#e2e8f0" font-size="11.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-weight="600">1,472,878 sh/s</text>
+<text x="263" y="120.5" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">gpusc (RX 7900 XTX -> SASS sm_89)</text>
+<rect x="275" y="105.5" width="400.3" height="20" rx="4" fill="#10b981"/>
+<text x="683.3" y="120.0" fill="#e2e8f0" font-size="11.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-weight="600">1,184,527 sh/s</text>
+<text x="263" y="150.0" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">gpusc (Host CPU 24T -> RDNA3)</text>
+<rect x="275" y="135.0" width="375.3" height="20" rx="4" fill="#38bdf8"/>
+<text x="658.3" y="149.5" fill="#e2e8f0" font-size="11.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-weight="600">631,164 sh/s</text>
+<text x="263" y="179.5" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">gpusc (RTX 4090 -> RDNA3)</text>
+<rect x="275" y="164.5" width="366.1" height="20" rx="4" fill="#3b82f6"/>
+<text x="649.1" y="179.0" fill="#e2e8f0" font-size="11.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-weight="600">500,425 sh/s</text>
+<text x="263" y="209.0" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">gpusc (RTX 4090 -> SASS sm_89)</text>
+<rect x="275" y="194.0" width="361.0" height="20" rx="4" fill="#6366f1"/>
+<text x="644.0" y="208.5" fill="#e2e8f0" font-size="11.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-weight="600">440,646 sh/s</text>
+<text x="263" y="238.5" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">Valve dxil-spirv (24T CPU)</text>
+<rect x="275" y="223.5" width="294.5" height="20" rx="4" fill="#a855f7"/>
+<text x="577.5" y="238.0" fill="#e2e8f0" font-size="11.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-weight="600">82,712 sh/s</text>
+<text x="263" y="268.0" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">AMD amdxc64.dll (1T warm cache)</text>
+<rect x="275" y="253.0" width="232.9" height="20" rx="4" fill="#f59e0b"/>
+<text x="515.9" y="267.5" fill="#e2e8f0" font-size="11.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-weight="600">17,535 sh/s</text>
+<text x="263" y="297.5" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">AMD amdxc64.dll (24T cold DX12)</text>
+<rect x="275" y="282.5" width="121.4" height="20" rx="4" fill="#f97316"/>
+<text x="404.4" y="297.0" fill="#e2e8f0" font-size="11.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-weight="600">1,061 sh/s</text>
+<text x="263" y="327.0" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">AMD amdvlk64.dll LLPC (1T Vulkan)</text>
+<rect x="275" y="312.0" width="34.1" height="20" rx="4" fill="#ef4444"/>
+<text x="317.1" y="326.5" fill="#e2e8f0" font-size="11.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-weight="600">118 sh/s</text>
+<text x="263" y="356.5" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">Microsoft dxc.exe (12T HLSL->DXIL)</text>
+<rect x="275" y="341.5" width="24.2" height="20" rx="4" fill="#dc2626"/>
+<text x="307.2" y="356.0" fill="#e2e8f0" font-size="11.5" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" font-weight="600">92 sh/s</text>
 </svg>

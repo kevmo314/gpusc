@@ -7,7 +7,16 @@ extern "C" {
 #endif
 
 typedef enum { GPUSC_BACKEND_AUTO = 0, GPUSC_BACKEND_HIP = 1, GPUSC_BACKEND_CUDA = 2, GPUSC_BACKEND_CPU = 3 } GpuscBackendKind;
-typedef enum { GPUSC_TARGET_RDNA3 = 0, GPUSC_TARGET_PTX = 1 } GpuscTargetKind;
+
+typedef enum {
+    GPUSC_TARGET_RDNA2 = 0, // AMD gfx1030 (RX 6000)
+    GPUSC_TARGET_RDNA3 = 1, // AMD gfx1100 (RX 7000)
+    GPUSC_TARGET_RDNA4 = 2, // AMD gfx1200 (RX 9000)
+    GPUSC_TARGET_SM75  = 3, // NVIDIA Turing (RTX 20)
+    GPUSC_TARGET_SM80  = 4, // NVIDIA Ampere (A100)
+    GPUSC_TARGET_SM86  = 5, // NVIDIA Ampere (RTX 30)
+    GPUSC_TARGET_SM89  = 6, // NVIDIA Ada Lovelace (RTX 40)
+} GpuscTargetKind;
 
 typedef enum {
     GPUSC_OK = 0, GPUSC_ERR_INVALID_ARG = 1, GPUSC_ERR_BAD_DXBC = 2, GPUSC_ERR_NO_DXIL_PART = 3,
@@ -42,8 +51,10 @@ GpuscStatus gpusc_compile_batch(
     uint8_t* packed_out, size_t packed_out_cap_bytes,
     GpuscShaderResult* results_out, GpuscBatchStats* stats_out);
 
-size_t gpusc_wrap_rdna3_hsaco(const uint8_t* rdna3_code, size_t code_bytes, uint32_t num_vgprs, uint8_t* out_elf, size_t out_cap);
-size_t gpusc_rdna3_hsaco_size(void);
+size_t gpusc_wrap_hsaco(GpuscTargetKind target, const uint8_t* code, size_t code_bytes, uint32_t num_vgprs, uint8_t* out_elf, size_t out_cap);
+size_t gpusc_hsaco_size(void);
+size_t gpusc_wrap_cubin(GpuscTargetKind target, const uint8_t* sass_code, size_t code_bytes, uint32_t num_regs, uint8_t* out_elf, size_t out_cap);
+size_t gpusc_cubin_size(size_t code_bytes);
 
 #ifdef __cplusplus
 }

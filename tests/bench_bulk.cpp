@@ -7,13 +7,17 @@
 
 namespace fs = std::filesystem;
 
+static const char* tname(GpuscTargetKind t) {
+    static const char* N[] = {"RDNA2", "RDNA3", "RDNA4", "SASS sm_75", "SASS sm_80", "SASS sm_86", "SASS sm_89"};
+    return N[uint32_t(t)];
+}
+
 static void bench(GpuscContext* ctx, GpuscTargetKind target,
                   const std::vector<std::vector<uint8_t>>& corpus, bool coherent) {
-    uint32_t avg_cap = (target == GPUSC_TARGET_RDNA3) ? 2048u : 8192u;
+    uint32_t avg_cap = (target <= GPUSC_TARGET_RDNA4) ? 2048u : 4096u;
     const uint32_t counts[] = {256, 1024, 4096, 8192, 16384};
     std::printf("\n--- %s (%s) | target=%s [%s, zero-copy pinned] ---\n",
-                gpusc_backend_name(ctx), gpusc_device_name(ctx),
-                target == GPUSC_TARGET_RDNA3 ? "RDNA3" : "PTX",
+                gpusc_backend_name(ctx), gpusc_device_name(ctx), tname(target),
                 coherent ? "wave-coherent" : "interleaved");
     std::printf("%-8s %8s %8s %8s %8s %12s %12s %8s\n",
                 "Shaders", "Up ms", "Kern ms", "Down ms", "E2E ms", "E2E sh/sec", "Kern sh/sec", "Out KB");
@@ -66,14 +70,14 @@ int main() {
         if (std::strcmp(gpusc_backend_name(gpu), "CPU Reference") != 0) {
             bench(gpu, GPUSC_TARGET_RDNA3, corpus, false);
             bench(gpu, GPUSC_TARGET_RDNA3, corpus, true);
-            bench(gpu, GPUSC_TARGET_PTX,   corpus, false);
-            bench(gpu, GPUSC_TARGET_PTX,   corpus, true);
+            bench(gpu, GPUSC_TARGET_SM89,  corpus, false);
+            bench(gpu, GPUSC_TARGET_SM89,  corpus, true);
         }
         gpusc_destroy(gpu);
     }
     if (GpuscContext* cpu = gpusc_create(GPUSC_BACKEND_CPU, nullptr)) {
         bench(cpu, GPUSC_TARGET_RDNA3, corpus, false);
-        bench(cpu, GPUSC_TARGET_PTX,   corpus, false);
+        bench(cpu, GPUSC_TARGET_SM89,  corpus, false);
         gpusc_destroy(cpu);
     }
     return 0;

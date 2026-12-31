@@ -67,7 +67,7 @@ constexpr uint32_t OP_RNE = 26, OP_RNI = 27, OP_RPI = 28, OP_RZ = 29;
 constexpr uint32_t OP_BFREV = 30, OP_CNTB = 31, OP_FBLO = 32, OP_FBHI = 33, OP_FBSHI = 34;
 constexpr uint32_t OP_FMAX = 35, OP_FMIN = 36, OP_IMAX = 37, OP_IMIN = 38, OP_UMAX = 39, OP_UMIN = 40;
 constexpr uint32_t OP_FMAD = 46, OP_FMA = 47, OP_IMAD = 48, OP_UMAD = 49;
-constexpr uint32_t OP_BFI = 51, OP_IBFE = 52, OP_UBFE = 53, OP_DOT2 = 54, OP_DOT3 = 55, OP_DOT4 = 56;
+constexpr uint32_t OP_IBFE = 51, OP_UBFE = 52, OP_BFI = 53, OP_DOT2 = 54, OP_DOT3 = 55, OP_DOT4 = 56;
 constexpr uint32_t OP_CREATE_HANDLE = 57, OP_CBUF_LEGACY = 59, OP_BUF_LOAD = 68, OP_BUF_STORE = 69;
 constexpr uint32_t OP_ATOMIC = 78, OP_CMPXCHG = 79, OP_BARRIER = 80;
 constexpr uint32_t OP_TID = 93, OP_GID = 94, OP_GTID = 95, OP_FTID = 96, OP_RAW_LOAD = 139, OP_RAW_STORE = 140;

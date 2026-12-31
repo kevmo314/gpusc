@@ -3,7 +3,7 @@
 
 namespace gpusc {
 
-struct Dxbc { const uint8_t* bc; uint32_t bc_size, kind, major, minor; };
+struct Dxbc { const uint8_t* bc; uint32_t bc_size, kind; };
 
 HD GpuscStatus parse_dxbc(const uint8_t* d, uint32_t sz, Dxbc& o) {
     mem_zero(&o, sizeof(o));
@@ -21,7 +21,7 @@ HD GpuscStatus parse_dxbc(const uint8_t* d, uint32_t sz, Dxbc& o) {
             const uint8_t* p = d + po + 8;
             if (psz < 24) return GPUSC_ERR_BAD_DXBC;
             uint32_t pv = rd_u32(p), bco = rd_u32(p + 16), bcs = rd_u32(p + 20);
-            o.kind = (pv >> 16) & 0xFFFFu; o.major = (pv >> 4) & 0xFu; o.minor = pv & 0xFu;
+            o.kind = (pv >> 16) & 0xFFFFu;
             if (bco > psz - 8 || bcs > psz - 8 - bco) return GPUSC_ERR_BAD_DXBC;
             o.bc = p + 8 + bco; o.bc_size = bcs;
         }

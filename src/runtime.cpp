@@ -14,9 +14,15 @@
 
 using Clock = std::chrono::high_resolution_clock;
 
-__asm__(".section .rodata\n.balign 8\n.global _gpusc_rdna3_elf_bin\n_gpusc_rdna3_elf_bin:\n.incbin \"src/rdna3_elf.bin\"\n.previous\n");
-extern "C" const uint8_t _gpusc_rdna3_elf_bin[];
-static constexpr size_t ELF_PRE = 2304, ELF_TEXT = 8832, ELF_SUF = 2032, ELF_TOT = ELF_PRE + ELF_TEXT + ELF_SUF;
+__asm__(
+    ".section .rodata\n.balign 8\n"
+    ".global _gpusc_rdna_elf_bin\n_gpusc_rdna_elf_bin:\n.incbin \"src/rdna3_elf.bin\"\n"
+    ".balign 8\n.global _gpusc_sass_elf_bin\n_gpusc_sass_elf_bin:\n.incbin \"src/sass_elf.bin\"\n"
+    ".previous\n");
+extern "C" const uint8_t _gpusc_rdna_elf_bin[];
+extern "C" const uint8_t _gpusc_sass_elf_bin[];
+static constexpr size_t RDNA_PRE = 2304, RDNA_TEXT = 8832, RDNA_SUF = 2032, RDNA_TOT = RDNA_PRE + RDNA_TEXT + RDNA_SUF;
+static constexpr size_t SASS_PRE = 0x700, SASS_SUF = 1064, SASS_PH_OFF = 0x380;
 
 struct GpuBuf  { uint64_t ptr = 0; size_t cap = 0; };
 struct HostBuf { void*    ptr = nullptr; size_t cap = 0; };
@@ -168,9 +174,8 @@ static bool init_cuda(GpuscContext* c, const char* kpath) {
     c->block_sz = warp; c->max_workers = std::max<uint32_t>((mw / warp) * warp, warp);
     c->bname = "NVIDIA CUDA"; c->kind = GPUSC_BACKEND_CUDA;
     if (c->cuDevicePrimaryCtxRetain(&c->cu_ctx, c->cu_dev) != 0 || c->cuCtxSetCurrent(c->cu_ctx) != 0) return false;
-    const char* cands[5]; int nc = 0; if (kpath && kpath[0]) cands[nc++] = kpath;
-    cands[nc++] = "build/gpusc_kernel.cubin"; cands[nc++] = "build/gpusc_kernel.ptx";
-    cands[nc++] = "./gpusc_kernel.cubin";     cands[nc++] = "./gpusc_kernel.ptx";
+    const char* cands[3]; int nc = 0; if (kpath && kpath[0]) cands[nc++] = kpath;
+    cands[nc++] = "build/gpusc_kernel.cubin"; cands[nc++] = "./gpusc_kernel.cubin";
     return load_mod(c, cands, nc);
 }
 
@@ -196,6 +201,9 @@ static void cleanup_gpu(GpuscContext* c) {
     c->b_sc = c->b_in = c->b_job = c->b_out = c->b_cur = c->b_res = {};
     c->h_in = c->h_job = c->h_out = c->h_res = {};
 }
+
+static inline void put_u32(uint8_t* p, size_t off, uint32_t v) { std::memcpy(p + off, &v, 4); }
+static inline void put_u64(uint8_t* p, size_t off, uint64_t v) { std::memcpy(p + off, &v, 8); }
 
 extern "C" {
 
@@ -234,8 +242,8 @@ GpuscStatus gpusc_compile_batch(
     const GpuscShaderJob* jobs, uint32_t njobs, uint8_t* out_buf, size_t out_cap_bytes,
     GpuscShaderResult* res_out, GpuscBatchStats* stats)
 {
-    if (!c || !in_buf || !jobs || !out_buf || !res_out || (target != GPUSC_TARGET_RDNA3 && target != GPUSC_TARGET_PTX) ||
-        out_cap_bytes > 0xFFFFFFFFull || (target == GPUSC_TARGET_RDNA3 && (reinterpret_cast<uintptr_t>(out_buf) & 3u)))
+    if (!c || !in_buf || !jobs || !out_buf || !res_out || uint32_t(target) > uint32_t(GPUSC_TARGET_SM89) ||
+        out_cap_bytes > 0xFFFFFFFFull || (reinterpret_cast<uintptr_t>(out_buf) & 3u))
         return GPUSC_ERR_INVALID_ARG;
     for (uint32_t i = 0; i < njobs; ++i)
         if (jobs[i].input_offset > in_bytes || jobs[i].input_size > in_bytes - jobs[i].input_offset) return GPUSC_ERR_INVALID_ARG;
@@ -243,12 +251,13 @@ GpuscStatus gpusc_compile_batch(
 
     auto t0 = Clock::now();
     uint32_t workers = std::min(njobs, c->max_workers), tgt = uint32_t(target), ocap32 = uint32_t(out_cap_bytes), out_written = 0;
+    uint32_t align = (target <= GPUSC_TARGET_RDNA4) ? 4u : 16u;
     double up_ms = 0, kern_ms = 0, dn_ms = 0;
 
     auto calc_written = [&]() -> uint32_t {
-        uint32_t hi = 0, pad = (target == GPUSC_TARGET_PTX) ? 1u : 0u;
+        uint32_t hi = 0;
         for (uint32_t i = 0; i < njobs; ++i)
-            if (res_out[i].status == GPUSC_OK) hi = std::max(hi, res_out[i].output_offset + ((res_out[i].output_bytes + pad + 3u) & ~3u));
+            if (res_out[i].status == GPUSC_OK) hi = std::max(hi, res_out[i].output_offset + ((res_out[i].output_bytes + align - 1u) & ~(align - 1u)));
         return hi;
     };
 
@@ -284,16 +293,61 @@ GpuscStatus gpusc_compile_batch(
     return GPUSC_OK;
 }
 
-size_t gpusc_wrap_rdna3_hsaco(const uint8_t* code, size_t code_bytes, uint32_t num_vgprs, uint8_t* out_elf, size_t out_cap) {
-    if (!code || !out_elf || (code_bytes & 3u) || code_bytes > ELF_TEXT || out_cap < ELF_TOT) return 0;
-    std::memcpy(out_elf, _gpusc_rdna3_elf_bin, ELF_PRE);
-    std::memcpy(out_elf + ELF_PRE, code, code_bytes);
-    for (size_t off = code_bytes; off < ELF_TEXT; off += 4) { uint32_t nop = 0xBF9F0000u; std::memcpy(out_elf + ELF_PRE + off, &nop, 4); }
-    std::memcpy(out_elf + ELF_PRE + ELF_TEXT, _gpusc_rdna3_elf_bin + ELF_PRE, ELF_SUF);
+size_t gpusc_wrap_hsaco(GpuscTargetKind target, const uint8_t* code, size_t code_bytes, uint32_t num_vgprs, uint8_t* out_elf, size_t out_cap) {
+    if (!code || !out_elf || target > GPUSC_TARGET_RDNA4 || (code_bytes & 3u) || code_bytes > RDNA_TEXT || out_cap < RDNA_TOT) return 0;
+    std::memcpy(out_elf, _gpusc_rdna_elf_bin, RDNA_PRE);
+    std::memcpy(out_elf + RDNA_PRE, code, code_bytes);
+    uint32_t nop = (target == GPUSC_TARGET_RDNA2) ? 0xBF800000u : 0xBF9F0000u;
+    for (size_t off = code_bytes; off < RDNA_TEXT; off += 4) std::memcpy(out_elf + RDNA_PRE + off, &nop, 4);
+    std::memcpy(out_elf + RDNA_PRE + RDNA_TEXT, _gpusc_rdna_elf_bin + RDNA_PRE, RDNA_SUF);
+    static constexpr uint8_t MACH[3] = {0x36, 0x41, 0x48}; // gfx1030, gfx1100, gfx1200
+    out_elf[0x30] = MACH[target];
+    if (target == GPUSC_TARGET_RDNA2) { uint32_t r3; std::memcpy(&r3, out_elf + 0x86C, 4); r3 &= ~0x0FF0u; std::memcpy(out_elf + 0x86C, &r3, 4); }
     uint32_t vg = (num_vgprs && num_vgprs <= 128u) ? num_vgprs : 128u, gran = vg > 8u ? ((vg + 7u) / 8u - 1u) : 0u;
     out_elf[0x870] = uint8_t((out_elf[0x870] & 0xC0u) | (gran & 0x3Fu));
-    return ELF_TOT;
+    return RDNA_TOT;
 }
-size_t gpusc_rdna3_hsaco_size(void) { return ELF_TOT; }
+size_t gpusc_hsaco_size(void) { return RDNA_TOT; }
+
+size_t gpusc_cubin_size(size_t code_bytes) {
+    if (code_bytes > SIZE_MAX - SASS_PRE - SASS_SUF - 128u) return 0;
+    size_t csz = code_bytes ? ((code_bytes + 127u) & ~size_t(127u)) : 128u;
+    return SASS_PRE + csz + SASS_SUF;
+}
+size_t gpusc_wrap_cubin(GpuscTargetKind target, const uint8_t* code, size_t code_bytes, uint32_t num_regs, uint8_t* out_elf, size_t out_cap) {
+    if (!code || !out_elf || target < GPUSC_TARGET_SM75 || target > GPUSC_TARGET_SM89 || (code_bytes & 15u)) return 0;
+    size_t tot = gpusc_cubin_size(code_bytes);
+    if (!tot || out_cap < tot) return 0;
+    size_t csz = tot - SASS_PRE - SASS_SUF;
+    static constexpr uint32_t SM[4] = {75, 80, 86, 89};
+    uint32_t sm = SM[target - GPUSC_TARGET_SM75], regs = (num_regs >= 8u && num_regs <= 255u) ? num_regs : 32u;
+    std::memcpy(out_elf, _gpusc_sass_elf_bin, SASS_PRE);
+    std::memcpy(out_elf + SASS_PRE, code, code_bytes);
+    uint32_t last_exit = 0;
+    for (size_t off = 0; off + 16 <= code_bytes; off += 16) {
+        uint64_t lo; std::memcpy(&lo, code + off, 8);
+        if ((lo & 0xFFFull) == 0x94Dull) last_exit = uint32_t(off);
+    }
+    for (size_t off = code_bytes; off < csz; off += 16) {
+        put_u64(out_elf, SASS_PRE + off, 0x0000000000007918ull);
+        put_u64(out_elf, SASS_PRE + off + 8, 0x000FC00000000000ull);
+    }
+    uint8_t* suf = out_elf + SASS_PRE + csz;
+    std::memcpy(suf, _gpusc_sass_elf_bin + SASS_PRE, SASS_SUF);
+    uint64_t shoff = SASS_PRE + csz, phoff = shoff + SASS_PH_OFF;
+    put_u64(out_elf, 0x20, phoff);
+    put_u64(out_elf, 0x28, shoff);
+    put_u32(out_elf, 0x30, 0x06000004u | (sm << 8));
+    put_u64(out_elf, 0x288 + 8 * 24 + 16, csz); // sym[8] gpusc_main st_size
+    put_u32(out_elf, 0x494 + 8, regs);          // EIATTR_REGCOUNT in .nv.info
+    put_u32(out_elf, 0x520, last_exit);         // EIATTR_EXIT_INSTR_OFFSETS
+    put_u64(suf, 13 * 64 + 32, csz);            // SH[13] .text.gpusc_main sh_size
+    put_u32(suf, 13 * 64 + 44, (regs << 24) | 8u);
+    put_u64(suf, SASS_PH_OFF + 0 * 56 + 8, phoff);
+    put_u64(suf, SASS_PH_OFF + 2 * 56 + 8, phoff);
+    put_u64(suf, SASS_PH_OFF + 1 * 56 + 32, (SASS_PRE - 0x568) + csz);
+    put_u64(suf, SASS_PH_OFF + 1 * 56 + 40, (SASS_PRE - 0x568) + csz);
+    return tot;
+}
 
 } // extern "C"

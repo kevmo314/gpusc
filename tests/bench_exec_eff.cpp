@@ -82,7 +82,7 @@ int main() {
 
     std::printf("\n=== Emitted RDNA3 Shader Runtime Efficiency (4,194,304 threads, 200 iters on RX 7900 XTX) ===\n");
     std::printf("%-20s %8s %6s %10s %10s %9s\n", "Shader", "Code B", "VGPRs", "gpusc ms", "LLVM -O3", "Eff Ratio");
-    std::vector<uint8_t> elf(gpusc_rdna3_hsaco_size());
+    std::vector<uint8_t> elf(gpusc_hsaco_size());
     for (const auto& c : cases) {
         std::string path = std::string("shaders/compiled/dxil/") + c.name + ".dxil";
         std::ifstream f(path, std::ios::binary | std::ios::ate);
@@ -93,7 +93,7 @@ int main() {
         GpuscShaderJob job = {0, uint32_t(dxil.size())};
         GpuscShaderResult res{};
         gpusc_compile_batch(ctx, GPUSC_TARGET_RDNA3, dxil.data(), dxil.size(), &job, 1, out.data(), out.size(), &res, nullptr);
-        gpusc_wrap_rdna3_hsaco(out.data() + res.output_offset, res.output_bytes, res.num_vgprs, elf.data(), elf.size());
+        gpusc_wrap_hsaco(GPUSC_TARGET_RDNA3, out.data() + res.output_offset, res.output_bytes, res.num_vgprs, elf.data(), elf.size());
 
         void *gmod = nullptr, *gfn = nullptr, *rfn = nullptr;
         hip.hipModuleLoadData(&gmod, elf.data());

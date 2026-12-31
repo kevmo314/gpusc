@@ -21,14 +21,15 @@ struct Md   { uint8_t kind, n; uint32_t vid, ops[MAX_MDOPS]; };
 
 struct IrState {
     Dxbc dxbc;
-    uint32_t ver, nty, nfn, nval, nbb, ninst, nmd, md_ep, md_res, nres, nt[3], err_det, nbi, rpo_n, nhdl, nagg, max_reg;
+    uint32_t ver, nty, nfn, nval, nbb, ninst, nmd, md_ep, md_res, nres, nt[3], err_det, nbi, rpo_n, nhdl, nagg, max_reg, phi_base, ncb, cb_off[128];
     int32_t  ep_fn;
     BlockInfo bi[MAX_BI];
     AbbrevTable ab_mod, ab_cur, ab_cst;
     Type ty[MAX_TYPES];
     Func fn[MAX_FUNCS];
     Val  val[MAX_VALS];
-    uint8_t ext_mask[MAX_VALS], rpo[MAX_BBS];
+    uint8_t rpo[MAX_BBS], cb_reg[128], use_cnt[MAX_VALS];
+    uint16_t fma_skip[MAX_INSTS >> 4];
     BB   bb[MAX_BBS];
     Inst inst[MAX_INSTS];
     Md   md[MAX_MD];
@@ -36,7 +37,7 @@ struct IrState {
     uint64_t succ[MAX_BBS], bb_barrier;
     bool has_backedge;
     struct { uint32_t vid; int32_t ridx; } hdl[MAX_HDL];
-    struct { uint32_t vid; uint8_t c[4]; uint32_t ptx_c[4]; } agg[MAX_AGG];
+    struct { uint32_t vid; uint8_t c[4]; } agg[MAX_AGG];
 
     HD_FAST void load_bi(uint32_t bid, AbbrevTable& dst) {
         dst.n = 0; for (uint32_t i = 0; i < nbi; ++i) if (bi[i].bid == bid) { dst = bi[i].tab; return; }
@@ -220,7 +221,7 @@ struct IrState {
         uint32_t chosen = 0; for (uint32_t i = 0; i < nfb; ++i) if (int32_t(fb_fn[i]) == ep_fn) chosen = i;
 
         bs.pos = fb_pos[chosen]; load_bi(dxil::BLK_FUNC, ab_cur);
-        nbb = ninst = 0; bb_barrier = 0; for (uint32_t i = 0; i < MAX_VALS; ++i) ext_mask[i] = 0;
+        nbb = ninst = 0; bb_barrier = 0;
         uint32_t cbb = 0; bool bbs = false, fn_end = false;
         uint16_t i1_ty = 0xFFFEu; for (uint32_t t = 0; t < nty; ++t) if (ty[t].kind == T_INT && ty[t].bw == 1) { i1_ty = uint16_t(t); break; }
 
@@ -268,7 +269,7 @@ struct IrState {
                     uint16_t fi = uint16_t(val[cal].lo), ft = fn[fi].ty, rt = (ft < nty && ty[ft].kind == T_FN) ? uint16_t(ty[ft].sub) : 0;
                     in.kind = I_CALL; in.ty = rt; in.fn = fi;
                     while (oi < rec.n) { if (in.n >= MAX_IOPS) return GPUSC_ERR_OUT_OF_SCRATCH; if (!rel(rec.ops[oi++], in.ops[in.n++])) return GPUSC_ERR_BAD_BITCODE; }
-                    if (fn[fi].dxop && in.n && cint(in.ops[0]) == dxil::OP_BARRIER) bb_barrier |= (1ull << cbb);
+                    if (fn[fi].dxop && in.n >= 2 && cint(in.ops[0]) == dxil::OP_BARRIER && (cint(in.ops[1]) & 1u)) bb_barrier |= (1ull << cbb);
                     pv = (rt < nty && ty[rt].kind != T_VOID); break;
                 }
                 case dxil::FN_EXTVAL: {
@@ -278,7 +279,6 @@ struct IrState {
                     uint16_t et = 0;
                     if (a < nval && val[a].ty < nty) { const Type& at = ty[val[a].ty]; et = (at.kind == T_STRUCT && idx < at.n) ? at.f[idx] : (at.kind == T_ARR ? uint16_t(at.sub) : 0); }
                     in.kind = I_EXTVAL; in.ty = et; in.ops[0] = a; in.ops[1] = idx; in.n = 2;
-                    if (a < MAX_VALS) ext_mask[a] |= uint8_t(1u << idx);
                     pv = true; break;
                 }
                 case dxil::FN_PHI: {
@@ -346,6 +346,150 @@ struct IrState {
         has_backedge = false;
         for (uint32_t i = 0; i < rpo_n; ++i) for (uint64_t sm = succ[rpo[i]]; sm; sm &= sm - 1ull) if (rpos[ctz64(sm)] <= i) has_backedge = true;
         return GPUSC_OK;
+    }
+
+    HD_FAST bool is_skipped(uint32_t ii) const { return (fma_skip[ii >> 4] & (1u << (ii & 15u))) != 0; }
+    HD_FAST void mark_skip(uint32_t ii)        { fma_skip[ii >> 4] |= uint16_t(1u << (ii & 15u)); }
+    HD_FAST bool is_hoistable_cb(const Inst& in, uint32_t cb_max) const {
+        return in.kind == I_CALL && in.n >= 3 && in.fn < nfn && fn[in.fn].dxop &&
+               cint(in.ops[0]) == dxil::OP_CBUF_LEGACY && is_const(in.ops[2]) && cint(in.ops[2]) < cb_max;
+    }
+
+    HD bool alloc_regs(uint32_t first_r, uint32_t lim_r, uint32_t max_tot, bool align4_agg, uint32_t cb_max, uint32_t extra_hw, uint32_t round_m) {
+        uint16_t order[MAX_INSTS], last_use[MAX_VALS], dpos[MAX_VALS], rfree[256], bs[MAX_BBS], be[MAX_BBS];
+        uint8_t rp[MAX_BBS]; uint32_t nseq = 0, max_phi = 0;
+        for (uint32_t i = 0; i < nval; ++i) { last_use[i] = dpos[i] = 0; use_cnt[i] = val[i].reg = 0; }
+        for (uint32_t i = 0; i < (MAX_INSTS >> 4); ++i) fma_skip[i] = 0;
+        for (uint32_t i = 0; i < MAX_BBS; ++i) rp[i] = 255;
+
+        for (uint32_t ri = 0; ri < rpo_n; ++ri) {
+            uint32_t b = rpo[ri], s = bb[b].first, e = s + bb[b].n, np = 0;
+            rp[b] = uint8_t(ri); bs[ri] = uint16_t(nseq);
+            for (uint32_t i = s; i < e; ++i) { order[nseq++] = uint16_t(i); if (inst[i].kind == I_PHI) np++; }
+            be[ri] = uint16_t(nseq - 1); if (np > max_phi) max_phi = np;
+        }
+        for (uint32_t p = 0; p < nseq; ++p) {
+            const Inst& in = inst[order[p]];
+            for (uint32_t k = 0; k < in.n; ++k) {
+                uint32_t v = in.ops[k];
+                if (v < nval) { if (p > last_use[v]) last_use[v] = uint16_t(p); if (use_cnt[v] < 255) use_cnt[v]++; }
+            }
+            if (in.vid < nval) dpos[in.vid] = is_hoistable_cb(in, cb_max) ? 0 : uint16_t(p);
+            if (in.kind == I_EXTVAL && in.vid < nval && in.ops[0] < nval) {
+                bool hcb = val[in.ops[0]].kind == V_INST && is_hoistable_cb(inst[val[in.ops[0]].lo], cb_max);
+                dpos[in.vid] = hcb ? 0 : dpos[in.ops[0]];
+            }
+            if (in.kind == I_PHI) for (uint32_t k = 0; k < in.n; ++k) {
+                uint8_t pr = rp[in.pbbs[k]]; if (pr == 255) continue;
+                if (be[pr] > last_use[in.ops[k]]) last_use[in.ops[k]] = be[pr];
+                if (in.vid < nval && be[pr] > last_use[in.vid]) last_use[in.vid] = be[pr];
+            }
+        }
+        for (uint32_t p = 0; p < nseq; ++p) {
+            const Inst& in = inst[order[p]];
+            if (in.kind != I_BINOP || !is_f(in.ty) || (in.op != 0 && in.op != 1) || !(in.fmf & 1u)) continue;
+            for (int side = 0; side < 2; ++side) {
+                uint32_t mv = in.ops[side];
+                if (mv < nval && val[mv].kind == V_INST && use_cnt[mv] == 1u) {
+                    uint32_t mi = val[mv].lo; const Inst& fm = inst[mi];
+                    if (fm.kind == I_BINOP && fm.op == 2 && is_f(fm.ty) && (fm.fmf & 1u) && fm.bb == in.bb && !is_skipped(mi)) {
+                        mark_skip(mi);
+                        for (int k = 0; k < 2; ++k) if (fm.ops[k] < nval && p > last_use[fm.ops[k]]) last_use[fm.ops[k]] = uint16_t(p);
+                        break;
+                    }
+                }
+            }
+        }
+        for (bool ch = has_backedge; ch;) {
+            ch = false;
+            for (uint32_t ri = 0; ri < rpo_n; ++ri)
+                for (uint64_t sm = succ[rpo[ri]]; sm; sm &= sm - 1ull) {
+                    uint32_t h = rp[ctz64(sm)]; if (h > ri) continue;
+                    for (uint32_t v = 0; v < nval; ++v)
+                        if (dpos[v] < bs[h] && last_use[v] >= bs[h] && last_use[v] < be[ri]) { last_use[v] = be[ri]; ch = true; }
+                }
+        }
+
+        nagg = ncb = 0; for (uint32_t r = 0; r < lim_r; ++r) rfree[r] = 0;
+        uint32_t hi = first_r;
+        auto grab = [&](uint32_t cur, uint32_t end_u) -> uint8_t {
+            if (end_u < cur) end_u = cur;
+            for (uint32_t r = first_r; r < lim_r; ++r)
+                if (rfree[r] <= cur) { rfree[r] = uint16_t(end_u + 1u); if (r + 1u > hi) hi = r + 1u; return uint8_t(r); }
+            return 0;
+        };
+        auto alloc_agg = [&](uint32_t p, uint32_t vid, uint32_t cur_pos, bool hoist, uint32_t cb_base) -> bool {
+            if (nagg >= MAX_AGG) return false;
+            uint32_t ai = nagg++; agg[ai] = {vid, {0, 0, 0, 0}};
+            uint16_t ce[4] = {}; uint32_t fv[4] = {0xFFFFu, 0xFFFFu, 0xFFFFu, 0xFFFFu};
+            for (uint32_t q = p + 1; q < nseq; ++q) {
+                const Inst& ej = inst[order[q]];
+                if (ej.kind == I_EXTVAL && ej.ops[0] == vid && ej.ops[1] < 4u && ej.vid < nval) {
+                    uint32_t c = ej.ops[1]; if (fv[c] == 0xFFFFu) fv[c] = ej.vid;
+                    uint16_t eu = last_use[ej.vid] > q ? last_use[ej.vid] : uint16_t(q);
+                    if (eu > ce[c]) ce[c] = eu;
+                }
+            }
+            if (align4_agg && !hoist && fv[0] != 0xFFFFu && fv[1] != 0xFFFFu && fv[2] != 0xFFFFu && fv[3] != 0xFFFFu) {
+                for (uint32_t r = (first_r + 3u) & ~3u; r + 3u < lim_r; r += 4u) {
+                    if (rfree[r] <= cur_pos && rfree[r+1] <= cur_pos && rfree[r+2] <= cur_pos && rfree[r+3] <= cur_pos) {
+                        for (uint32_t k = 0; k < 4u; ++k) {
+                            rfree[r+k] = uint16_t((ce[k] < cur_pos ? cur_pos : ce[k]) + 1u);
+                            agg[ai].c[k] = uint8_t(r + k); val[fv[k]].reg = uint8_t(r + k);
+                        }
+                        if (r + 4u > hi) hi = r + 4u;
+                        return true;
+                    }
+                }
+            }
+            for (uint32_t c = 0; c < 4u; ++c) {
+                if (fv[c] == 0xFFFFu) continue;
+                uint8_t r = 0;
+                if (hoist) {
+                    uint32_t off4 = cb_base + c;
+                    for (uint32_t j = 0; j < ncb; ++j) if (cb_off[j] == off4) { r = cb_reg[j]; break; }
+                    if (r) { if (ce[c] + 1u > rfree[r]) rfree[r] = uint16_t(ce[c] + 1u); }
+                    else { r = grab(0, ce[c]); if (!r || ncb >= 128u) return false; cb_off[ncb] = off4; cb_reg[ncb++] = r; }
+                } else { r = grab(cur_pos, ce[c]); if (!r) return false; }
+                agg[ai].c[c] = r; val[fv[c]].reg = r;
+            }
+            return true;
+        };
+
+        for (uint32_t p = 0; p < nseq; ++p) {
+            const Inst& in = inst[order[p]];
+            if (in.vid != 0xFFFFu && is_hoistable_cb(in, cb_max) && !alloc_agg(p, in.vid, 0, true, cint(in.ops[2]) * 4u)) return false;
+        }
+        for (uint32_t p = 0; p < nseq; ++p) {
+            uint32_t ii = order[p]; const Inst& in = inst[ii];
+            if (in.vid == 0xFFFFu || in.vid >= nval || is_skipped(ii)) continue;
+            if (in.kind == I_CALL && in.ty < nty && ty[in.ty].kind == T_STRUCT) {
+                if (!is_hoistable_cb(in, cb_max) && !alloc_agg(p, in.vid, p, false, 0)) return false;
+                continue;
+            }
+            if (in.kind == I_EXTVAL) {
+                int32_t ai = find_agg(in.ops[0]);
+                if (ai >= 0 && in.ops[1] < 4u && agg[ai].c[in.ops[1]]) { val[in.vid].reg = agg[ai].c[in.ops[1]]; continue; }
+            }
+            if (val[in.vid].reg) continue;
+            uint8_t r = grab(p, last_use[in.vid]); if (!r) return false;
+            val[in.vid].reg = r;
+        }
+        phi_base = hi;
+        if (phi_base + max_phi > max_tot) return false;
+        uint32_t tot = phi_base + max_phi + extra_hw;
+        if (round_m > 1u) { tot = (tot + round_m - 1u) & ~(round_m - 1u); if (tot < 16u) tot = 16u; if (tot > 255u) tot = 255u; }
+        max_reg = tot;
+        return true;
+    }
+
+    HD uint32_t gather_phis(uint32_t src_bb, uint32_t dst_bb, uint8_t dr[MAX_PHI], uint32_t svid[MAX_PHI], bool& needs_tmp) const {
+        uint32_t s = bb[dst_bb].first, e = s + bb[dst_bb].n, np = 0; needs_tmp = false;
+        for (uint32_t i = s; i < e && inst[i].kind == I_PHI; ++i)
+            for (uint32_t k = 0; k < inst[i].n; ++k) if (inst[i].pbbs[k] == src_bb) { dr[np] = val[inst[i].vid].reg; svid[np++] = inst[i].ops[k]; break; }
+        for (uint32_t i = 0; i < np && !needs_tmp; ++i)
+            if (!is_const(svid[i])) for (uint32_t j = 0; j < i; ++j) if (dr[j] == val[svid[i]].reg) { needs_tmp = true; break; }
+        return np;
     }
 };
 
