@@ -1,0 +1,9 @@
+build/
+*.o
+*.a
+*.hsaco
+*.ptx
+*.cubin
+*.exe
+tmp_*/
+.DS_Store
