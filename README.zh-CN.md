@@ -45,9 +45,11 @@ make bench                                             # 端到端批量编译�
 make build/ref_amdclang.hsaco build/bench_exec_eff && ./build/bench_exec_eff   # 生成的 RDNA3 指令执行效率 vs AMD LLVM -O3
 ```
 
-## 生成的 RDNA3 指令执行效率
+## 生成指令执行性能
 
-![生成的 RDNA3 指令执行效率](docs/efficiency.svg)
+`gpusc` 生成的原生 RDNA3 机器码相对于 AMD LLVM `-O3` 的执行速度（越高越好，100% = 持平）：
+
+![生成指令执行性能 vs LLVM -O3（越高越好）](docs/efficiency.svg)
 
 ## 测试套件合规性
 

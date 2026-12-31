@@ -45,9 +45,11 @@ make bench                                             # End-to-end bulk through
 make build/ref_amdclang.hsaco build/bench_exec_eff && ./build/bench_exec_eff   # Emitted RDNA3 runtime vs AMD LLVM -O3
 ```
 
-## Emitted RDNA3 Shader Efficiency
+## Emitted ISA Performance
 
-![Emitted RDNA3 Shader Efficiency](docs/efficiency.svg)
+Execution speed of `gpusc`-emitted native RDNA3 machine code relative to AMD LLVM `-O3` (higher is better, 100% = parity):
+
+![Emitted ISA Performance vs LLVM -O3 (higher is better)](docs/efficiency.svg)
 
 ## Test Suite Compliance
 
