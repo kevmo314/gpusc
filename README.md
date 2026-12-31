@@ -1,10 +1,14 @@
-[English](README.md) | [简体中文](README.zh-CN.md)
-
 # gpusc
+
+[English](README.md) | [简体中文](README.zh-CN.md)
 
 GPU-accelerated bulk DXIL-to-native-ISA shader compiler (~1,880 LOC, Apache-2.0). Compiles thousands of DirectX DXIL compute shaders in parallel on AMD (ROCm HIP) or NVIDIA (CUDA) GPUs directly to **AMD RDNA3 (`gfx1100`) binary machine code** or **NVIDIA PTX 8.0** (JITs to native SASS), with no SPIR-V intermediate layer.
 
 ![End-to-End Benchmark](docs/benchmark.svg)
+
+## Motivation
+
+I was inspired by [gpucc](https://github.com/kklemon/gpucc), could you do the same for shader compilation? Shaders are typically massively parallel (there are a lot of them per video game) and you already have a GPU available to play games on. While investigating how to speed up shader compilation in some of my favorite games (ahem GTA 6) I wondered if a similar approach was viable.
 
 ## Build
 

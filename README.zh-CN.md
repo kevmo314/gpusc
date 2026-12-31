@@ -1,10 +1,14 @@
-[English](README.md) | [简体中文](README.zh-CN.md)
-
 # gpusc
+
+[English](README.md) | [简体中文](README.zh-CN.md)
 
 基于 GPU 的批量 DXIL 到原生指令集（ISA）着色器编译器（约 1,880 行代码，Apache-2.0 协议）。可在 AMD（ROCm HIP）或 NVIDIA（CUDA）GPU 上并行将数千个 DirectX DXIL 计算着色器直接编译为 **AMD RDNA3 (`gfx1100`) 原生二进制机器码** 或 **NVIDIA PTX 8.0**（由驱动 / `ptxas` 编译为原生 SASS），不经过 SPIR-V 中间层。
 
 ![端到端性能基准测试](docs/benchmark.svg)
+
+## 动机
+
+受 [gpucc](https://github.com/kklemon/gpucc) 的启发，我想到能否对着色器编译做类似的事情？着色器编译天然具有高度并行性（一款游戏通常包含大量着色器），而玩家电脑上本来就装有一张用于玩游戏的 GPU。在研究如何加速我最喜欢的一些游戏（咳咳，GTA 6）的着色器编译时，我想知道类似的方法是否可行。
 
 ## 编译
 
