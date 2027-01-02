@@ -53,7 +53,7 @@ GpuscStatus gpusc_compile_batch(
 
 size_t gpusc_wrap_hsaco(GpuscTargetKind target, const uint8_t* code, size_t code_bytes, uint32_t num_vgprs, uint32_t lds_bytes, uint8_t* out_elf, size_t out_cap);
 size_t gpusc_hsaco_size(void);
-size_t gpusc_wrap_cubin(GpuscTargetKind target, const uint8_t* sass_code, size_t code_bytes, uint32_t num_regs, uint8_t* out_elf, size_t out_cap);
+size_t gpusc_wrap_cubin(GpuscTargetKind target, const uint8_t* sass_code, size_t code_bytes, uint32_t num_regs, uint32_t lds_bytes, uint8_t* out_elf, size_t out_cap);
 size_t gpusc_cubin_size(size_t code_bytes);
 
 #ifdef __cplusplus

@@ -93,7 +93,7 @@ int main(int argc, char** argv) {
             if (wrap) {
                 elf.resize(is_rdna ? gpusc_hsaco_size() : gpusc_cubin_size(res[i].output_bytes));
                 size_t n = is_rdna ? gpusc_wrap_hsaco(target, ptr, res[i].output_bytes, res[i].num_vgprs, res[i].lds_bytes, elf.data(), elf.size())
-                                   : gpusc_wrap_cubin(target, ptr, res[i].output_bytes, res[i].num_vgprs, elf.data(), elf.size());
+                                   : gpusc_wrap_cubin(target, ptr, res[i].output_bytes, res[i].num_vgprs, res[i].lds_bytes, elf.data(), elf.size());
                 if (!n || !f.write(reinterpret_cast<const char*>(elf.data()), n)) { std::fprintf(stderr, "Write failed: %s\n", dst.c_str()); write_err = true; }
             } else if (!f.write(reinterpret_cast<const char*>(ptr), res[i].output_bytes)) { std::fprintf(stderr, "Write failed: %s\n", dst.c_str()); write_err = true; }
         }

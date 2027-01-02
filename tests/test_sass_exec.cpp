@@ -149,7 +149,7 @@ int main() {
             for (size_t i = 0; i < cases.size(); ++i) {
                 const auto& sc = cases[i];
                 std::vector<uint8_t> cubin(gpusc_cubin_size(res[i].output_bytes));
-                size_t csz = gpusc_wrap_cubin(tgt, out.data() + res[i].output_offset, res[i].output_bytes, res[i].num_vgprs, cubin.data(), cubin.size());
+                size_t csz = gpusc_wrap_cubin(tgt, out.data() + res[i].output_offset, res[i].output_bytes, res[i].num_vgprs, res[i].lds_bytes, cubin.data(), cubin.size());
                 std::vector<uint32_t> got;
                 if (!csz || !cu.run(cubin, sc, got)) { std::fprintf(stderr, "[FAIL] %s launch failed on sm_%d\n", sc.name.c_str(), sm); dev_fails++; continue; }
                 float max_err = 0.0f; int bad_idx = -1;

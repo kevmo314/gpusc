@@ -23,6 +23,8 @@ extern "C" const uint8_t _gpusc_rdna_elf_bin[];
 extern "C" const uint8_t _gpusc_sass_elf_bin[];
 static constexpr size_t RDNA_PRE = 2304, RDNA_TEXT = 33408, RDNA_SUF = 2032, RDNA_TOT = RDNA_PRE + RDNA_TEXT + RDNA_SUF;
 static constexpr size_t SASS_PRE = 0x780, SASS_SUF = 1064, SASS_PH_OFF = 0x380;
+static constexpr size_t SASS_SHARED = 64 + 56; // extra section + program header declaring shared memory
+static constexpr uint32_t SASS_SHARED_NAME = 0x77;       // ".nv.shared.gpusc_main" in .shstrtab
 
 struct GpuBuf  { uint64_t ptr = 0; size_t cap = 0; };
 struct HostBuf { void*    ptr = nullptr; size_t cap = 0; };
@@ -314,15 +316,15 @@ size_t gpusc_wrap_hsaco(GpuscTargetKind target, const uint8_t* code, size_t code
 size_t gpusc_hsaco_size(void) { return RDNA_TOT; }
 
 size_t gpusc_cubin_size(size_t code_bytes) {
-    if (code_bytes > SIZE_MAX - SASS_PRE - SASS_SUF - 128u) return 0;
+    if (code_bytes > SIZE_MAX - SASS_PRE - SASS_SUF - SASS_SHARED - 128u) return 0;
     size_t csz = code_bytes ? ((code_bytes + 127u) & ~size_t(127u)) : 128u;
-    return SASS_PRE + csz + SASS_SUF;
+    return SASS_PRE + csz + SASS_SUF + SASS_SHARED;
 }
-size_t gpusc_wrap_cubin(GpuscTargetKind target, const uint8_t* code, size_t code_bytes, uint32_t num_regs, uint8_t* out_elf, size_t out_cap) {
-    if (!code || !out_elf || target < GPUSC_TARGET_SM75 || target > GPUSC_TARGET_SM89 || (code_bytes & 15u)) return 0;
+size_t gpusc_wrap_cubin(GpuscTargetKind target, const uint8_t* code, size_t code_bytes, uint32_t num_regs, uint32_t lds_bytes, uint8_t* out_elf, size_t out_cap) {
+    if (!code || !out_elf || lds_bytes > 49152u || target < GPUSC_TARGET_SM75 || target > GPUSC_TARGET_SM89 || (code_bytes & 15u)) return 0;
     size_t tot = gpusc_cubin_size(code_bytes);
     if (!tot || out_cap < tot) return 0;
-    size_t csz = tot - SASS_PRE - SASS_SUF;
+    size_t csz = tot - SASS_PRE - SASS_SUF - SASS_SHARED;
     static constexpr uint32_t SM[4] = {75, 80, 86, 89};
     uint32_t sm = SM[target - GPUSC_TARGET_SM75], regs = (num_regs >= 8u && num_regs <= 255u) ? num_regs : 32u;
     std::memcpy(out_elf, _gpusc_sass_elf_bin, SASS_PRE);
@@ -352,6 +354,25 @@ size_t gpusc_wrap_cubin(GpuscTargetKind target, const uint8_t* code, size_t code
     put_u64(suf, SASS_PH_OFF + 2 * 56 + 8, phoff);
     put_u64(suf, SASS_PH_OFF + 1 * 56 + 32, (SASS_PRE - 0x580) + csz);
     put_u64(suf, SASS_PH_OFF + 1 * 56 + 40, (SASS_PRE - 0x580) + csz);
+    if (!lds_bytes) { std::memset(suf + SASS_SUF, 0, SASS_SHARED); return tot; }
+    // Shared memory: NOBITS section 14 (.nv.shared.gpusc_main) after .text and a writable PT_LOAD before the trailing one
+    constexpr size_t PH = SASS_PH_OFF + 64;
+    std::memmove(suf + PH, suf + SASS_PH_OFF, 3 * 56);
+    std::memmove(suf + PH + 3 * 56, suf + PH + 2 * 56, 56);
+    std::memset(suf + SASS_PH_OFF, 0, 64);
+    std::memset(suf + PH + 2 * 56, 0, 56);
+    uint32_t lds = (lds_bytes + 3u) & ~3u;
+    put_u32(suf, SASS_PH_OFF, SASS_SHARED_NAME); put_u32(suf, SASS_PH_OFF + 4, 8u); put_u64(suf, SASS_PH_OFF + 8, 0x43u); // name, SHT_NOBITS, WAI
+    put_u64(suf, SASS_PH_OFF + 24, shoff); put_u64(suf, SASS_PH_OFF + 32, lds);
+    put_u32(suf, SASS_PH_OFF + 44, 13u); put_u64(suf, SASS_PH_OFF + 48, 16u);                                            // sh_info = .text, align
+    put_u32(suf, PH + 2 * 56, 1u); put_u32(suf, PH + 2 * 56 + 4, 6u); put_u64(suf, PH + 2 * 56 + 8, shoff);                 // PT_LOAD, RW
+    put_u64(suf, PH + 2 * 56 + 40, lds); put_u64(suf, PH + 2 * 56 + 48, 8u);
+    phoff += 64;
+    put_u64(out_elf, 0x20, phoff);
+    put_u64(suf, PH + 0 * 56 + 8, phoff); put_u64(suf, PH + 0 * 56 + 32, 4 * 56); put_u64(suf, PH + 0 * 56 + 40, 4 * 56);
+    put_u64(suf, PH + 1 * 56 + 40, (SASS_PRE - 0x580) + csz);
+    put_u64(suf, PH + 3 * 56 + 8, phoff); put_u64(suf, PH + 3 * 56 + 32, 4 * 56); put_u64(suf, PH + 3 * 56 + 40, 4 * 56);
+    out_elf[0x38] = 4; out_elf[0x3C] = 15;                                                                                // e_phnum, e_shnum
     return tot;
 }
 

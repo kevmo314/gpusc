@@ -1,4 +1,5 @@
 #include <gpusc.h>
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -97,7 +98,7 @@ int main() {
         GpuscShaderJob job = {0, uint32_t(dxil.size())}; GpuscShaderResult res{};
         gpusc_compile_batch(ctx, GPUSC_TARGET_SM89, dxil.data(), dxil.size(), &job, 1, out.data(), out.size(), &res, nullptr);
         std::vector<uint8_t> cubin(gpusc_cubin_size(res.output_bytes));
-        gpusc_wrap_cubin(GPUSC_TARGET_SM89, out.data() + res.output_offset, res.output_bytes, res.num_vgprs, cubin.data(), cubin.size());
+        gpusc_wrap_cubin(GPUSC_TARGET_SM89, out.data() + res.output_offset, res.output_bytes, res.num_vgprs, res.lds_bytes, cubin.data(), cubin.size());
 
         void *gmod = nullptr, *gfn = nullptr, *rfn = nullptr;
         cu.cuModuleLoadData(&gmod, cubin.data());
@@ -105,8 +106,15 @@ int main() {
         cu.cuModuleGetFunction(&rfn, ref_mod, c.ref_fn);
         cu.cuMemcpyHtoD(d_cb, c.cb.data(), c.cb.size() * 4);
 
-        double g_ms = cu.time_kernel(gfn, d_cb, d_srv, d_uav, N, 200);
-        double r_ms = cu.time_kernel(rfn, d_cb, d_srv, d_uav, N, 200);
+        // Alternate the two kernels and take medians so clock ramp-up does not favour either side
+        std::vector<double> g, r;
+        cu.time_kernel(rfn, d_cb, d_srv, d_uav, N, 400);
+        for (int k = 0; k < 9; ++k) {
+            if (k & 1) { g.push_back(cu.time_kernel(gfn, d_cb, d_srv, d_uav, N, 100)); r.push_back(cu.time_kernel(rfn, d_cb, d_srv, d_uav, N, 100)); }
+            else       { r.push_back(cu.time_kernel(rfn, d_cb, d_srv, d_uav, N, 100)); g.push_back(cu.time_kernel(gfn, d_cb, d_srv, d_uav, N, 100)); }
+        }
+        std::sort(g.begin(), g.end()); std::sort(r.begin(), r.end());
+        double g_ms = g[4], r_ms = r[4];
         std::printf("%-20s %8u %6u %10.3f %10.3f %8.1f%%\n",
                     c.name, res.output_bytes, res.num_vgprs, g_ms, r_ms, (r_ms / g_ms) * 100.0);
         cu.cuModuleUnload(gmod);

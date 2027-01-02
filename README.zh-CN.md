@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-基于 GPU 的批量 DXIL 到原生指令集（ISA）着色器编译器（约 3,670 行代码，Apache-2.0 协议，宿主程序零外部依赖）。可在 AMD（ROCm HIP）或 NVIDIA（CUDA）GPU 上并行将数千个 DirectX DXIL 计算着色器直接编译为**原生硬件二进制机器码**——支持 **AMD RDNA2/3/4 (`gfx1030`/`gfx1100`/`gfx1200`)** 与 **NVIDIA Turing/Ampere/Ada SASS (`sm_75`/`sm_80`/`sm_86`/`sm_89`)**，不经过 SPIR-V、不经过 PTX、无需驱动 JIT。
+基于 GPU 的批量 DXIL 到原生指令集（ISA）着色器编译器（约 4,490 行代码，Apache-2.0 协议，宿主程序零外部依赖）。可在 AMD（ROCm HIP）或 NVIDIA（CUDA）GPU 上并行将数千个 DirectX DXIL 计算着色器直接编译为**原生硬件二进制机器码**——支持 **AMD RDNA2/3/4 (`gfx1030`/`gfx1100`/`gfx1200`)** 与 **NVIDIA Turing/Ampere/Ada SASS (`sm_75`/`sm_80`/`sm_86`/`sm_89`)**，不经过 SPIR-V、不经过 PTX、无需驱动 JIT。
 
 ![端到端性能基准测试](docs/benchmark.svg)
 
@@ -44,12 +44,12 @@ make AMD_ARCH=gfx1100 CUDA_ARCH=sm_89
 make test                                                                      # 7/7 目标架构校验 + 20/20 RX 7900 XTX RDNA3 实机执行测试
 make test-sass                                                                 # 4/4 SASS 目标校验 + 20/20 RTX 4090 (sm_89) 与 RTX 2070 SUPER (sm_75) 实机执行测试
 make bench                                                                     # 端到端批量编译吞吐测试（256..16,384 着色器，RDNA3 & SASS）
-make build/ref_amdclang.hsaco build/bench_exec_eff && ./build/bench_exec_eff   # 生成的 RDNA3 指令执行性能 vs AMD LLVM -O3
+make build/ref_amdclang.hsaco build/bench_exec_eff && ./build/bench_exec_eff   # 生成的 RDNA3 指令执行性能 vs AMD LLVM -O3 -ffast-math
 ```
 
 ## 生成指令执行性能
 
-`gpusc` 生成的原生硬件机器码相对于 AMD LLVM `-O3`（RDNA3）与 NVIDIA `nvcc -O3`（SASS `sm_89`）的执行速度（越高越好，100% = 持平）：
+`gpusc` 生成的原生硬件机器码相对于 AMD LLVM `-O3 -ffast-math`（RDNA3）与 NVIDIA `nvcc -O3 -use_fast_math`（SASS `sm_89`）的执行速度（越高越好，100% = 持平）。数据为 RX 7900 XTX 与 RTX 4090 在 400 万线程下的实测中位数。在此规模下多数着色器受显存带宽限制，因此持平即为实际上限：
 
 ![生成指令执行性能（越高越好）](docs/efficiency.svg)
 

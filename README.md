@@ -45,12 +45,12 @@ make AMD_ARCH=gfx1100 CUDA_ARCH=sm_89
 make test                                                                      # 7/7 targets bit-exact + 20/20 live RX 7900 XTX RDNA3 execution
 make test-sass                                                                 # 4/4 SASS targets bit-exact + 20/20 live RTX 4090 (sm_89) & RTX 2070 SUPER (sm_75) execution
 make bench                                                                     # End-to-end bulk throughput (256..16,384 shaders, RDNA3 & SASS)
-make build/ref_amdclang.hsaco build/bench_exec_eff && ./build/bench_exec_eff   # Emitted RDNA3 runtime vs AMD LLVM -O3
+make build/ref_amdclang.hsaco build/bench_exec_eff && ./build/bench_exec_eff   # Emitted RDNA3 runtime vs AMD LLVM -O3 -ffast-math
 ```
 
 ## Emitted ISA Performance
 
-Execution speed of `gpusc`-emitted native machine code relative to AMD LLVM `-O3` (RDNA3) and NVIDIA `nvcc -O3` (SASS `sm_89`) — higher is better, 100% = parity:
+Execution speed of `gpusc`-emitted native machine code relative to AMD LLVM `-O3 -ffast-math` (RDNA3) and NVIDIA `nvcc -O3 -use_fast_math` (SASS `sm_89`) — higher is better, 100% = parity. Medians over 4M threads on an RX 7900 XTX and an RTX 4090. At this size most of these shaders are limited by memory bandwidth, so parity is the practical ceiling:
 
 ![Emitted ISA Performance (higher is better)](docs/efficiency.svg)
 

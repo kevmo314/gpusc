@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 488" width="760" height="488" font-family="-apple-system,BlinkMacSystemFont,Segoe UI,Helvetica,Arial,sans-serif">
 <rect width="760" height="488" rx="12" fill="#0f172a"/>
 <text x="24" y="34" fill="#f8fafc" font-size="16" font-weight="700">Emitted ISA Performance (higher is better, 100% = native compiler -O3)</text>
-<text x="24" y="62" fill="#94a3b8" font-size="12.5" font-weight="700">AMD RDNA3 vs LLVM -O3</text>
+<text x="24" y="62" fill="#94a3b8" font-size="12.5" font-weight="700">AMD RDNA3 vs LLVM -O3 -ffast-math</text>
 <line x1="240.0" y1="74" x2="240.0" y2="254" stroke="#1e293b" stroke-width="1"/>
 <line x1="318.2" y1="74" x2="318.2" y2="254" stroke="#1e293b" stroke-width="1"/>
 <line x1="396.4" y1="74" x2="396.4" y2="254" stroke="#1e293b" stroke-width="1"/>
@@ -9,60 +9,60 @@
 <line x1="552.9" y1="74" x2="552.9" y2="254" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="4 3"/>
 <line x1="631.1" y1="74" x2="631.1" y2="254" stroke="#1e293b" stroke-width="1"/>
 <text x="168" y="94.0" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">cs_sdf_raymarch</text>
-<text x="228" y="94.0" fill="#94a3b8" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" text-anchor="end">820 B</text>
-<rect x="240" y="80.0" width="408.0" height="19" rx="4" fill="#22c55e"/>
-<text x="656.0" y="94.0" fill="#f8fafc" font-size="11.5" font-weight="600">130.4%</text>
-<text x="168" y="124.0" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">cs_lighting_pbr</text>
-<text x="228" y="124.0" fill="#94a3b8" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" text-anchor="end">1,408 B</text>
+<text x="228" y="94.0" fill="#94a3b8" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" text-anchor="end">360 B</text>
+<rect x="240" y="80.0" width="316.3" height="19" rx="4" fill="#22c55e"/>
+<text x="564.3" y="94.0" fill="#f8fafc" font-size="11.5" font-weight="600">101.1%</text>
+<text x="168" y="124.0" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">cs_bloom_threshold</text>
+<text x="228" y="124.0" fill="#94a3b8" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" text-anchor="end">472 B</text>
 <rect x="240" y="110.0" width="312.9" height="19" rx="4" fill="#22c55e"/>
 <text x="560.9" y="124.0" fill="#f8fafc" font-size="11.5" font-weight="600">100.0%</text>
-<text x="168" y="154.0" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">cs_matrix_skinning</text>
-<text x="228" y="154.0" fill="#94a3b8" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" text-anchor="end">600 B</text>
-<rect x="240" y="140.0" width="311.3" height="19" rx="4" fill="#22c55e"/>
-<text x="559.3" y="154.0" fill="#f8fafc" font-size="11.5" font-weight="600">99.5%</text>
-<text x="168" y="184.0" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">cs_bloom_threshold</text>
-<text x="228" y="184.0" fill="#94a3b8" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" text-anchor="end">1,252 B</text>
-<rect x="240" y="170.0" width="310.4" height="19" rx="4" fill="#38bdf8"/>
-<text x="558.4" y="184.0" fill="#f8fafc" font-size="11.5" font-weight="600">99.2%</text>
-<text x="168" y="214.0" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">cs_mandelbrot</text>
-<text x="228" y="214.0" fill="#94a3b8" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" text-anchor="end">588 B</text>
-<rect x="240" y="200.0" width="277.8" height="19" rx="4" fill="#38bdf8"/>
-<text x="525.8" y="214.0" fill="#f8fafc" font-size="11.5" font-weight="600">88.8%</text>
-<text x="168" y="244.0" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">cs_sine_affine</text>
-<text x="228" y="244.0" fill="#94a3b8" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" text-anchor="end">348 B</text>
-<rect x="240" y="230.0" width="262.2" height="19" rx="4" fill="#38bdf8"/>
-<text x="510.2" y="244.0" fill="#f8fafc" font-size="11.5" font-weight="600">83.8%</text>
-<text x="24" y="274" fill="#94a3b8" font-size="12.5" font-weight="700">NVIDIA SASS (sm_89) vs nvcc -O3</text>
+<text x="168" y="154.0" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">cs_mandelbrot</text>
+<text x="228" y="154.0" fill="#94a3b8" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" text-anchor="end">236 B</text>
+<rect x="240" y="140.0" width="312.9" height="19" rx="4" fill="#22c55e"/>
+<text x="560.9" y="154.0" fill="#f8fafc" font-size="11.5" font-weight="600">100.0%</text>
+<text x="168" y="184.0" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">cs_sine_affine</text>
+<text x="228" y="184.0" fill="#94a3b8" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" text-anchor="end">116 B</text>
+<rect x="240" y="170.0" width="312.9" height="19" rx="4" fill="#22c55e"/>
+<text x="560.9" y="184.0" fill="#f8fafc" font-size="11.5" font-weight="600">100.0%</text>
+<text x="168" y="214.0" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">cs_lighting_pbr</text>
+<text x="228" y="214.0" fill="#94a3b8" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" text-anchor="end">680 B</text>
+<rect x="240" y="200.0" width="311.9" height="19" rx="4" fill="#22c55e"/>
+<text x="559.9" y="214.0" fill="#f8fafc" font-size="11.5" font-weight="600">99.7%</text>
+<text x="168" y="244.0" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">cs_matrix_skinning</text>
+<text x="228" y="244.0" fill="#94a3b8" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" text-anchor="end">172 B</text>
+<rect x="240" y="230.0" width="309.1" height="19" rx="4" fill="#38bdf8"/>
+<text x="557.1" y="244.0" fill="#f8fafc" font-size="11.5" font-weight="600">98.8%</text>
+<text x="24" y="274" fill="#94a3b8" font-size="12.5" font-weight="700">NVIDIA SASS (sm_89) vs nvcc -O3 -use_fast_math</text>
 <line x1="240.0" y1="286" x2="240.0" y2="466" stroke="#1e293b" stroke-width="1"/>
 <line x1="318.2" y1="286" x2="318.2" y2="466" stroke="#1e293b" stroke-width="1"/>
 <line x1="396.4" y1="286" x2="396.4" y2="466" stroke="#1e293b" stroke-width="1"/>
 <line x1="474.6" y1="286" x2="474.6" y2="466" stroke="#1e293b" stroke-width="1"/>
 <line x1="552.9" y1="286" x2="552.9" y2="466" stroke="#94a3b8" stroke-width="1.5" stroke-dasharray="4 3"/>
 <line x1="631.1" y1="286" x2="631.1" y2="466" stroke="#1e293b" stroke-width="1"/>
-<text x="168" y="306.0" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">cs_bloom_threshold</text>
-<text x="228" y="306.0" fill="#94a3b8" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" text-anchor="end">2,144 B</text>
-<rect x="240" y="292.0" width="323.2" height="19" rx="4" fill="#22c55e"/>
-<text x="571.2" y="306.0" fill="#f8fafc" font-size="11.5" font-weight="600">103.3%</text>
-<text x="168" y="336.0" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">cs_lighting_pbr</text>
-<text x="228" y="336.0" fill="#94a3b8" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" text-anchor="end">2,720 B</text>
-<rect x="240" y="322.0" width="316.0" height="19" rx="4" fill="#22c55e"/>
-<text x="564.0" y="336.0" fill="#f8fafc" font-size="11.5" font-weight="600">101.0%</text>
-<text x="168" y="366.0" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">cs_matrix_skinning</text>
-<text x="228" y="366.0" fill="#94a3b8" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" text-anchor="end">848 B</text>
-<rect x="240" y="352.0" width="308.8" height="19" rx="4" fill="#22c55e"/>
-<text x="556.8" y="366.0" fill="#f8fafc" font-size="11.5" font-weight="600">98.7%</text>
+<text x="168" y="306.0" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">cs_sine_affine</text>
+<text x="228" y="306.0" fill="#94a3b8" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" text-anchor="end">336 B</text>
+<rect x="240" y="292.0" width="313.5" height="19" rx="4" fill="#22c55e"/>
+<text x="561.5" y="306.0" fill="#f8fafc" font-size="11.5" font-weight="600">100.2%</text>
+<text x="168" y="336.0" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">cs_bloom_threshold</text>
+<text x="228" y="336.0" fill="#94a3b8" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" text-anchor="end">1,744 B</text>
+<rect x="240" y="322.0" width="313.2" height="19" rx="4" fill="#22c55e"/>
+<text x="561.2" y="336.0" fill="#f8fafc" font-size="11.5" font-weight="600">100.1%</text>
+<text x="168" y="366.0" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">cs_mandelbrot</text>
+<text x="228" y="366.0" fill="#94a3b8" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" text-anchor="end">688 B</text>
+<rect x="240" y="352.0" width="313.2" height="19" rx="4" fill="#22c55e"/>
+<text x="561.2" y="366.0" fill="#f8fafc" font-size="11.5" font-weight="600">100.1%</text>
 <text x="168" y="396.0" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">cs_sdf_raymarch</text>
-<text x="228" y="396.0" fill="#94a3b8" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" text-anchor="end">1,152 B</text>
-<rect x="240" y="382.0" width="303.8" height="19" rx="4" fill="#38bdf8"/>
-<text x="551.8" y="396.0" fill="#f8fafc" font-size="11.5" font-weight="600">97.1%</text>
-<text x="168" y="426.0" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">cs_mandelbrot</text>
-<text x="228" y="426.0" fill="#94a3b8" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" text-anchor="end">816 B</text>
-<rect x="240" y="412.0" width="301.9" height="19" rx="4" fill="#38bdf8"/>
-<text x="549.9" y="426.0" fill="#f8fafc" font-size="11.5" font-weight="600">96.5%</text>
-<text x="168" y="456.0" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">cs_sine_affine</text>
-<text x="228" y="456.0" fill="#94a3b8" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" text-anchor="end">416 B</text>
-<rect x="240" y="442.0" width="298.2" height="19" rx="4" fill="#38bdf8"/>
-<text x="546.2" y="456.0" fill="#f8fafc" font-size="11.5" font-weight="600">95.3%</text>
+<text x="228" y="396.0" fill="#94a3b8" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" text-anchor="end">960 B</text>
+<rect x="240" y="382.0" width="312.6" height="19" rx="4" fill="#22c55e"/>
+<text x="560.6" y="396.0" fill="#f8fafc" font-size="11.5" font-weight="600">99.9%</text>
+<text x="168" y="426.0" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">cs_lighting_pbr</text>
+<text x="228" y="426.0" fill="#94a3b8" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" text-anchor="end">2,304 B</text>
+<rect x="240" y="412.0" width="312.3" height="19" rx="4" fill="#22c55e"/>
+<text x="560.3" y="426.0" fill="#f8fafc" font-size="11.5" font-weight="600">99.8%</text>
+<text x="168" y="456.0" fill="#f8fafc" font-size="12" font-weight="600" text-anchor="end">cs_matrix_skinning</text>
+<text x="228" y="456.0" fill="#94a3b8" font-size="11" font-family="ui-monospace,SFMono-Regular,Menlo,monospace" text-anchor="end">640 B</text>
+<rect x="240" y="442.0" width="311.9" height="19" rx="4" fill="#22c55e"/>
+<text x="559.9" y="456.0" fill="#f8fafc" font-size="11.5" font-weight="600">99.7%</text>
 <text x="240.0" y="484" fill="#64748b" font-size="11" font-weight="400" text-anchor="middle">0%</text>
 <text x="318.2" y="484" fill="#64748b" font-size="11" font-weight="400" text-anchor="middle">25%</text>
 <text x="396.4" y="484" fill="#64748b" font-size="11" font-weight="400" text-anchor="middle">50%</text>

@@ -35,7 +35,7 @@ $(B)/%: tests/%.cpp $(B)/runtime.o $(HDRS) | $(B)
 	$(CXX) $(CXXFLAGS) $< $(B)/runtime.o $(LDFLAGS) -o $@
 
 $(B)/ref_amdclang.hsaco: tests/ref_amdclang.hip | $(B)
-	$(ROCM_CXX) -x hip --cuda-device-only -nogpuinc -nogpulib --offload-arch=$(AMD_ARCH) -O3 $< -o $@
+	$(ROCM_CXX) -x hip --cuda-device-only -nogpuinc -nogpulib --offload-arch=$(AMD_ARCH) -O3 -ffast-math $< -o $@
 
 $(B)/ref_nvcc.cubin: tests/ref_amdclang.hip | $(B)
 	$(NVCC) -x cu -cubin -O3 -use_fast_math -arch=$(CUDA_ARCH) $< -o $@

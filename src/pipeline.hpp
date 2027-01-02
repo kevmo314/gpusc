@@ -19,7 +19,7 @@ struct Scratch {
 
         ir.ver = ir.nty = ir.nfn = ir.nval = ir.nbb = ir.ninst = ir.nop = ir.ncp = ir.nmd = ir.md_ep = ir.md_res = ir.nres = ir.nbi = ir.err_det = 0;
         ir.nt[0] = ir.nt[1] = ir.nt[2] = 1; ir.ep_fn = -1;
-        ir.nhdl = ir.nagg = ir.max_reg = ir.rpo_n = ir.lds_bytes = ir.alloca_bytes = ir.cglob_bytes = ir.next_slot = 0;
+        ir.nhdl = ir.nagg = ir.nctr = ir.max_reg = ir.rpo_n = ir.lds_bytes = ir.alloca_bytes = ir.cglob_bytes = ir.next_slot = 0;
         ir.has_backedge = ir.has_barrier = ir.has_lds = ir.has_alloca = ir.has_cglob = false;
 
         GpuscStatus st = parse_dxbc(in_buf + job.input_offset, job.input_size, ir.dxbc);

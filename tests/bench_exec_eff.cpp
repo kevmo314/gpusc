@@ -1,4 +1,5 @@
 #include <gpusc.h>
+#include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -102,8 +103,15 @@ int main() {
         hip.hipModuleGetFunction(&rfn, ref_mod, c.ref_fn);
         hip.hipMemcpy(d_cb, c.cb.data(), c.cb.size() * 4, 1);
 
-        double g_ms = hip.time_kernel(gfn, d_cb, d_srv, d_uav, N, 200);
-        double r_ms = hip.time_kernel(rfn, d_cb, d_srv, d_uav, N, 200);
+        // Alternate the two kernels and take medians so clock ramp-up does not favour either side
+        std::vector<double> g, r;
+        hip.time_kernel(rfn, d_cb, d_srv, d_uav, N, 400);
+        for (int k = 0; k < 9; ++k) {
+            if (k & 1) { g.push_back(hip.time_kernel(gfn, d_cb, d_srv, d_uav, N, 100)); r.push_back(hip.time_kernel(rfn, d_cb, d_srv, d_uav, N, 100)); }
+            else       { r.push_back(hip.time_kernel(rfn, d_cb, d_srv, d_uav, N, 100)); g.push_back(hip.time_kernel(gfn, d_cb, d_srv, d_uav, N, 100)); }
+        }
+        std::sort(g.begin(), g.end()); std::sort(r.begin(), r.end());
+        double g_ms = g[4], r_ms = r[4];
         std::printf("%-20s %8u %6u %10.3f %10.3f %8.1f%%\n",
                     c.name, res.output_bytes, res.num_vgprs, g_ms, r_ms, (r_ms / g_ms) * 100.0);
         hip.hipModuleUnload(gmod);
