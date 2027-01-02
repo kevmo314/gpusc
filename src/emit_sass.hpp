@@ -15,6 +15,7 @@ struct SassEmitter {
     uint16_t  cv_m[MAX_BBS], cv_d[MAX_BBS];        // region start -> merge, merge -> region start (0xFFFF = none)
     uint8_t   cv_k[MAX_BBS];                       // convergence register of the region starting here
     uint32_t  cv_pos[MAX_BBS];
+    uint32_t  n_kp, kp_val[8]; uint8_t kp_r[8];     // 64-bit addends {value, 0} held in register pairs
     bool      ov, is_3d;
     GpuscStatus st;
 
@@ -134,11 +135,17 @@ struct SassEmitter {
     HD_FAST void s_imad_imm(uint32_t d, uint32_t a, uint32_t imm, uint32_t c = 255)             { alu(0x7824, 0x078E0000ull | c, d, a, imm, c, true, K_IMAD); }
     HD_FAST void s_imad_immc(uint32_t d, uint32_t a, uint32_t b, uint32_t imm)                  { alu(0x7424, 0x078E0000ull | b, d, a, imm, b, true, K_IMAD); }
     HD_FAST void s_imad_hi(uint32_t d, uint32_t a, uint32_t b, bool sgn)                        { alu(0x7227, sgn ? 0x078E02FFull : 0x078E00FFull, d, a, b, 255, false, K_WIDE); }
+    HD_FAST void s_imad_hi_imm(uint32_t d, uint32_t a, uint32_t imm, bool sgn, uint32_t c = 255) { // (a * imm + Rc:Rc+1) >> 32
+        uint32_t ss[3] = {a, c, c < 255u ? c + 1u : 255u};
+        ins((uint64_t(imm) << 32) | (uint64_t(a) << 24) | (uint64_t(d) << 16) | 0x7827ull, (sgn ? 0x078E0200ull : 0x078E0000ull) | c, ss, 3, 0, d, 1, 0, false, false, false, false, K_WIDE);
+    }
     HD_FAST void s_imad_wide_cb(uint32_t d, uint32_t a, uint32_t c, uint32_t off)               { alu(0x7625, 0x078E0000ull | c, d, a, (off >> 2) << 8, c, true, K_WIDE, 0, 0, 2); }
     HD_FAST void s_imad_wide(uint32_t d, uint32_t a, uint32_t b, uint32_t c) { uint32_t ss[4] = {a, b, c, c + 1u}; ins((uint64_t(b) << 32) | (uint64_t(a) << 24) | (uint64_t(d) << 16) | 0x7225ull, 0x078E0000ull | c, ss, 4, 0, d, 2, 0, false, false, false, false, K_WIDE); }
     HD_FAST void s_lop3(uint32_t d, uint32_t a, uint32_t b, uint32_t c, uint32_t lut)           { alu(0x7212, 0x078E0000ull | (uint64_t(lut) << 8) | c, d, a, b, c); }
     HD_FAST void s_lop3_imm(uint32_t d, uint32_t a, uint32_t imm, uint32_t lut, uint32_t c = 255) { alu(0x7812, 0x078E0000ull | (uint64_t(lut) << 8) | c, d, a, imm, c, true); }
     HD_FAST void s_lea(uint32_t d, uint32_t a, uint32_t b, uint32_t sh, bool imm)               { alu(imm ? 0x7811 : 0x7211, 0x078E00FFull | (uint64_t(sh & 31u) << 11), d, a, b, 255, imm); }
+    // b + (a >> (32 - sh)), the shift arithmetic if sgn
+    HD_FAST void s_lea_hi(uint32_t d, uint32_t a, uint32_t b, uint32_t sh, bool sgn)            { alu(0x7211, (sgn ? 0x078F02FFull : 0x078F00FFull) | (uint64_t(sh & 31u) << 11), d, a, b); }
     // General three-operand add: b is a register (optionally negated) or an immediate
     HD_FAST void s_add3(uint32_t d, uint32_t a, bool na, uint32_t b, bool nb, bool imm, uint32_t c, bool nc) {
         alu((imm ? 0x7810ull : 0x7210ull) | (nb ? (1ull << 63) : 0ull), 0x07FFE000ull | (na ? 0x100ull : 0ull) | (nc ? 0x800ull : 0ull) | c, d, a, b, c, imm);
@@ -331,6 +338,7 @@ struct SassEmitter {
                 h.pad = uint8_t(2u + t);
             }
         }
+        plan_addends(ir, r);
         if (n_tab && r + 2u > ir.max_reg) { ir.max_reg = (r + 2u + 7u) & ~7u; if (ir.max_reg > 255u) ir.max_reg = 255u; }
         return GPUSC_OK;
     }
@@ -430,6 +438,66 @@ struct SassEmitter {
             if (!rem) { s_iadd3_imm(4, 6, 1u); s_sel(c ? d : 6u, 4, 6, 1); }
             if (rem || !c) { s_iadd3(5, 7, 9); s_sel(c ? d : 7u, 5, 7, 1); }
         }
+    }
+
+    // Reciprocal for n / d, n <= nmax, d not a power of two: n / d = (n * M + C) >> (32 + s). Returns whether C is needed.
+    HD_STAGE static bool udiv_plan(uint32_t d, uint32_t nmax, uint32_t& M, uint32_t& s, uint32_t& C) {
+        uint32_t l = 31; while (!(d >> l)) --l;
+        // Rounded up, the excess e of the reciprocal must satisfy e * nmax < 2^(32 + s)
+        for (s = 0; s <= l; ++s) { uint64_t P = 1ull << (32u + s), m = P / d + 1u; if (m <= 0xFFFFFFFFull && (m * d - P) * nmax < P) { M = uint32_t(m); C = 0; return false; } }
+        // Rounded down, any addend from (nmax / d) * deficit up to M corrects it; 2^31 suits most divisors, so they can share it
+        uint64_t P = 1ull << (32u + l); s = l; M = uint32_t(P / d); C = (P - uint64_t(M) * d) * (nmax / d) <= 0x80000000ull ? 0x80000000u : M;
+        return true;
+    }
+    HD_FAST bool unsigned_div(const IrState& ir, const Inst& in, uint32_t& d, uint32_t& nmax) const { // constant division of a value known to be non-negative
+        d = ir.cint(ir.iop(in, 1)); nmax = ir.umax(ir.iop(in, 0)); if (in.op == 3 || in.op == 5) return true;
+        if (nmax > 0x7FFFFFFFu) return false;
+        if (d >> 31) d = 0u - d;
+        return true;
+    }
+    HD_STAGE void plan_addends(IrState& ir, uint32_t r) {
+        n_kp = 0;
+        for (uint32_t i = 0; i < ir.ninst; ++i) {
+            const Inst& in = ir.inst[i]; if (in.kind != I_BINOP || in.op < 3u || in.op > 6u || ir.is_f(in.ty) || ir.is_64(in.ty) || !ir.is_const(ir.iop(in, 1))) continue;
+            uint32_t d, nmax, M, s, C; if (!unsigned_div(ir, in, d, nmax) || !(d & (d - 1u)) || nmax < d || !udiv_plan(d, nmax, M, s, C)) continue;
+            uint32_t k = 0; while (k < n_kp && kp_val[k] != C) ++k;
+            if (k == n_kp && n_kp < 8u && r + 2u <= 252u) { kp_val[k] = C; kp_r[n_kp++] = uint8_t(r); r += 2u; }
+        }
+        if (n_kp && r + 2u > ir.max_reg) { ir.max_reg = (r + 2u + 7u) & ~7u; // the top two registers of the allocation are reserved
+            if (ir.max_reg > 255u) ir.max_reg = 255u; }
+    }
+    // d = a / c or a % c for a constant c != 0; clobbers R4..R7. d is not a.
+    HD_STAGE void emit_div_const(const IrState& ir, const Inst& in, uint32_t d, uint32_t a) {
+        uint32_t c = ir.cint(ir.iop(in, 1)), u, nmax; bool rem = in.op >= 5u;
+        if (unsigned_div(ir, in, u, nmax)) {
+            bool neg = in.op == 4u && (c >> 31);
+            if (rem && nmax < u) { s_mov(d, a); return; }
+            if (rem && !(u & (u - 1u))) { s_lop3_imm(d, a, u - 1u, 0xC0); return; }
+            if (nmax < u) { s_mov_imm(d, 0); return; }
+            if (!(u & (u - 1u))) { uint32_t k = 0; while ((1u << k) < u) ++k; if (k) s_shr_imm(d, a, k, false); else s_mov(d, a); }
+            else {
+                uint32_t M, s, C, k = 0, pr = 255;
+                if (udiv_plan(u, nmax, M, s, C)) { while (k < n_kp && kp_val[k] != C) ++k; if (k < n_kp) pr = kp_r[k]; else { s_mov_imm(4, C); s_mov_imm(5, 0); ac_ok = false; pr = 4; } }
+                s_imad_hi_imm(d, a, M, false, pr); if (s) s_shr_imm(d, d, s, false);
+            }
+            if (rem) s_imad_imm(d, d, 0u - u, a); else if (neg) s_iadd3(d, 255, d, 255, true);
+            return;
+        }
+        // Signed: work with the remainder's divisor |c|, and with the sign folded into the reciprocal for a quotient
+        u = (c >> 31) ? 0u - c : c; bool neg = !rem && (c >> 31);
+        if (!(u & (u - 1u))) {
+            uint32_t k = 0; while ((1u << k) < u) ++k;
+            if (!k) { if (rem) s_mov_imm(d, 0); else if (neg) s_iadd3(d, 255, a, 255, true); else s_mov(d, a); return; }
+            if (k > 1u) { s_shr_imm(6, a, 31, true); s_lea_hi(6, 6, a, k, false); } else s_lea_hi(6, a, a, 1, false);
+            s_shr_imm(d, 6, k, true); if (rem) s_imad_imm(d, d, 0u - u, a); else if (neg) s_iadd3(d, 255, d, 255, true);
+            return;
+        }
+        uint32_t s = 0; uint64_t M = 0;
+        for (;; ++s) { uint64_t P = 1ull << (32u + s); M = P / u + 1u; if (M * u - P < (2ull << s) + (neg ? 0u : 1u)) break; } // negated, INT_MIN gives the largest positive quotient: no slack
+        s_imad_hi_imm(6, a, neg ? 0u - uint32_t(M) : uint32_t(M), true);
+        if (M >> 31) s_add3(6, 6, false, a, neg, false, 255, false); // the reciprocal wrapped to M - 2^32
+        s_shr_imm(7, 6, 31, false); if (s) s_lea_hi(d, 6, 7, 32u - s, true); else s_iadd3(d, 6, 7);
+        if (rem) s_imad_imm(d, d, 0u - u, a);
     }
 
     HD_STAGE void emit_sdiv_rem(uint32_t d, uint32_t a, uint32_t b, bool rem) {
@@ -735,6 +803,8 @@ struct SassEmitter {
                         break;
                     }
                     if (in.op >= 10 && in.op <= 12 && ir.is_const(ir.iop(in, 1)) && !ir.is_const(ir.iop(in, 0))) { s_lop3_imm(d, ir.val[ir.iop(in, 0)].reg, ir.cbits(ir.iop(in, 1)), L[in.op - 10]); break; }
+                    if (in.op == 13) { const Inst& qi = ir.inst[ir.val[ir.iop(in, 1)].lo]; s_imad_imm(d, ir.val[ir.iop(in, 1)].reg, 0u - ir.cint(ir.iop(qi, 1)), load_v(ir, ir.iop(in, 0), 3)); break; }
+                    if (in.op >= 3 && in.op <= 6 && ir.is_const(ir.iop(in, 1)) && ir.cint(ir.iop(in, 1))) { emit_div_const(ir, in, d, load_v(ir, ir.iop(in, 0), 10)); break; }
                     if (in.op == 3 || in.op == 5) { uint32_t n = load_v(ir, ir.iop(in, 0), 10), q = load_v(ir, ir.iop(in, 1), 11); emit_udiv_rem(d, n, q, in.op == 5); break; }
                     uint32_t a = load_v(ir, ir.iop(in, 0), 3), b = load_v(ir, ir.iop(in, 1), 6);
                     if (in.op == 0 || in.op == 1) s_iadd3(d, a, b, 255, in.op == 1);
@@ -1045,6 +1115,8 @@ struct SassEmitter {
             }
         }
         if (n_tab) { s_mov_cb(10, 0x180); s_mov_cb(11, 0x184); for (uint32_t t = 0; t < n_tab; ++t) s_ldg(tab_r[t], 10, tab_slot[t] * 8u, 1); }
+
+        for (uint32_t k = 0; k < n_kp; ++k) { s_mov_imm(kp_r[k], kp_val[k]); s_mov_imm(kp_r[k] + 1u, 0); }
 
         plan_conv(ir);
         uint32_t bb_pos[MAX_BBS];

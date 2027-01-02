@@ -1041,7 +1041,7 @@ struct IrState {
     }
 
     HD_STAGE bool alloc_regs(const RaCfg& cfg) {
-        if (cfg.amd) pair_divrem();
+        pair_divrem();
         const uint32_t first_r = cfg.first_r, lim_r = cfg.lim_r, max_tot = cfg.max_tot, cb_max = cfg.cb_max;
         auto& order = tmp.ra.order; auto& last_use = tmp.ra.last_use; auto& dpos = tmp.ra.dpos;
         auto& bs = tmp.ra.bs; auto& be = tmp.ra.be; auto& rp = tmp.ra.rp;
