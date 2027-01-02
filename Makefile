@@ -12,7 +12,7 @@ HDRS := include/gpusc.h src/defs.hpp src/bitstream.hpp src/dxil_ir.hpp \
 KERNELS := $(if $(wildcard $(ROCM_CXX)),$(B)/gpusc_kernel.hsaco) \
            $(if $(wildcard $(NVCC)),$(B)/gpusc_kernel.cubin)
 
-.PHONY: all test test-sass bench clean
+.PHONY: all test test-sass bench tune clean
 
 all: $(B)/gpusc $(KERNELS)
 
@@ -48,6 +48,11 @@ test-sass: all $(B)/test_sass_exec
 
 bench: all $(B)/bench_bulk
 	./$(B)/bench_bulk
+
+# Search better code generator settings: make tune TUNE_TARGET=1 TRAIN=dir HELDOUT=dir
+TUNE_TARGET ?= 1
+tune: all $(B)/tune_search
+	./$(B)/tune_search $(TUNE_TARGET) $(TRAIN) $(HELDOUT)
 
 clean:
 	rm -rf $(B)

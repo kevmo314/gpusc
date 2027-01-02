@@ -35,8 +35,8 @@ struct GpuscContext {
     void *lib = nullptr, *mod = nullptr, *fn = nullptr, *cu_ctx = nullptr;
     int cu_dev = 0;
     uint32_t block_sz = 64, max_workers = 8192;
-    GpuBuf  b_sc, b_in, b_job, b_out, b_cur, b_res;
-    HostBuf h_in, h_job, h_out, h_res;
+    GpuBuf  b_sc, b_in, b_job, b_out, b_cur, b_res, b_tun, b_cost;
+    HostBuf h_in, h_job, h_out, h_res, h_cost;
     std::vector<void*> user_pinned;
 
     int (*mod_load)(void**, const char*) = nullptr;
@@ -188,20 +188,20 @@ static void init_cpu(GpuscContext* c) {
 
 static void cleanup_gpu(GpuscContext* c) {
     if (c->kind == GPUSC_BACKEND_HIP && c->lib) {
-        for (GpuBuf* b : {&c->b_sc, &c->b_in, &c->b_job, &c->b_out, &c->b_cur, &c->b_res}) if (b->ptr) c->hipFree(reinterpret_cast<void*>(b->ptr));
-        if (c->hipHostFree) for (HostBuf* h : {&c->h_in, &c->h_job, &c->h_out, &c->h_res}) if (h->ptr) c->hipHostFree(h->ptr);
+        for (GpuBuf* b : {&c->b_sc, &c->b_in, &c->b_job, &c->b_out, &c->b_cur, &c->b_res, &c->b_tun, &c->b_cost}) if (b->ptr) c->hipFree(reinterpret_cast<void*>(b->ptr));
+        if (c->hipHostFree) for (HostBuf* h : {&c->h_in, &c->h_job, &c->h_out, &c->h_res, &c->h_cost}) if (h->ptr) c->hipHostFree(h->ptr);
         if (c->mod) c->mod_unload(c->mod);
     } else if (c->kind == GPUSC_BACKEND_CUDA && c->cu_ctx) {
         c->cuCtxSetCurrent(c->cu_ctx);
-        for (GpuBuf* b : {&c->b_sc, &c->b_in, &c->b_job, &c->b_out, &c->b_cur, &c->b_res}) if (b->ptr) c->cuMemFree(b->ptr);
-        if (c->cuMemFreeHost) for (HostBuf* h : {&c->h_in, &c->h_job, &c->h_out, &c->h_res}) if (h->ptr) c->cuMemFreeHost(h->ptr);
+        for (GpuBuf* b : {&c->b_sc, &c->b_in, &c->b_job, &c->b_out, &c->b_cur, &c->b_res, &c->b_tun, &c->b_cost}) if (b->ptr) c->cuMemFree(b->ptr);
+        if (c->cuMemFreeHost) for (HostBuf* h : {&c->h_in, &c->h_job, &c->h_out, &c->h_res, &c->h_cost}) if (h->ptr) c->cuMemFreeHost(h->ptr);
         if (c->mod) c->mod_unload(c->mod);
         c->cuDevicePrimaryCtxRelease(c->cu_dev);
     }
     if (c->lib) dlclose(c->lib);
     c->lib = c->mod = c->fn = c->cu_ctx = nullptr;
-    c->b_sc = c->b_in = c->b_job = c->b_out = c->b_cur = c->b_res = {};
-    c->h_in = c->h_job = c->h_out = c->h_res = {};
+    c->b_sc = c->b_in = c->b_job = c->b_out = c->b_cur = c->b_res = c->b_tun = c->b_cost = {};
+    c->h_in = c->h_job = c->h_out = c->h_res = c->h_cost = {};
 }
 
 static inline void put_u32(uint8_t* p, size_t off, uint32_t v) { std::memcpy(p + off, &v, 4); }
@@ -239,22 +239,45 @@ void gpusc_free_pinned(GpuscContext* c, void* ptr) {
     else std::free(ptr);
 }
 
+GpuscTune gpusc_tune(GpuscTargetKind target, uint32_t index) {
+    // Found by tests/tune_search.cpp and confirmed by timing the finalists
+    GpuscTune t = target <= GPUSC_TARGET_RDNA4 ? GpuscTune{7, 2, 3, 0, 2, 1, 6, 0, 32, 1, 0, 0, 24, 0, 0} : GpuscTune{1, 2, 0, 0, 1, 1, 4, 0, 32, 0, 0, 7, 24, 8, 0};
+    if (index) { t.w_noise = 2; t.seed = uint16_t(index); }
+    return t;
+}
+
 GpuscStatus gpusc_compile_batch(
     GpuscContext* c, GpuscTargetKind target, const uint8_t* in_buf, size_t in_bytes,
     const GpuscShaderJob* jobs, uint32_t njobs, uint8_t* out_buf, size_t out_cap_bytes,
     GpuscShaderResult* res_out, GpuscBatchStats* stats)
 {
+    GpuscTune t = gpusc_tune(target, 0);
+    return gpusc_compile_search(c, target, in_buf, in_bytes, jobs, njobs, &t, 1, out_buf, out_cap_bytes, res_out, nullptr, nullptr, stats);
+}
+
+GpuscStatus gpusc_compile_search(
+    GpuscContext* c, GpuscTargetKind target, const uint8_t* in_buf, size_t in_bytes,
+    const GpuscShaderJob* jobs, uint32_t njobs, const GpuscTune* tunes, uint32_t ntunes,
+    uint8_t* out_buf, size_t out_cap_bytes, GpuscShaderResult* res_out, uint32_t* chosen, uint32_t* costs_out, GpuscBatchStats* stats)
+{
     if (!c || !in_buf || !jobs || !out_buf || !res_out || uint32_t(target) > uint32_t(GPUSC_TARGET_SM89) ||
         out_cap_bytes > 0xFFFFFFFFull || (reinterpret_cast<uintptr_t>(out_buf) & 3u))
         return GPUSC_ERR_INVALID_ARG;
+    if (!tunes || !ntunes) return GPUSC_ERR_INVALID_ARG;
+    for (uint32_t i = 0; i < ntunes; ++i)
+        if (tunes[i].window < 3u || tunes[i].window > 32u || tunes[i].lat > 31u || tunes[i].ra > 2u || tunes[i].nv > 7u || tunes[i].lits > 16u) return GPUSC_ERR_INVALID_ARG;
     for (uint32_t i = 0; i < njobs; ++i)
         if (jobs[i].input_offset > in_bytes || jobs[i].input_size > in_bytes - jobs[i].input_offset) return GPUSC_ERR_INVALID_ARG;
     if (!njobs) { if (stats) *stats = {}; return GPUSC_OK; }
 
     auto t0 = Clock::now();
-    uint32_t workers = std::min(njobs, c->max_workers), tgt = uint32_t(target), ocap32 = uint32_t(out_cap_bytes), out_written = 0;
+    bool rank = ntunes > 1u || costs_out; size_t ncost = size_t(njobs) * ntunes;
+    std::vector<uint32_t> own; uint32_t* costs = costs_out;
+    if (rank && !costs && (chosen || c->kind == GPUSC_BACKEND_CPU)) { own.resize(ncost); costs = own.data(); }
+    uint32_t workers = uint32_t(std::min<size_t>(rank ? ncost : njobs, c->max_workers)), tgt = uint32_t(target), ocap32 = uint32_t(out_cap_bytes), out_written = 0;
     uint32_t align = (target <= GPUSC_TARGET_RDNA4) ? 4u : 16u;
     double up_ms = 0, kern_ms = 0, dn_ms = 0;
+    if (c->kind == GPUSC_BACKEND_CPU && workers > njobs) workers = njobs;
 
     auto calc_written = [&]() -> uint32_t {
         uint32_t hi = 0;
@@ -265,22 +288,32 @@ GpuscStatus gpusc_compile_batch(
 
     if (c->kind == GPUSC_BACKEND_CPU) {
         std::atomic<uint32_t> nxt{0}; uint64_t cursor = 0;
-        auto run = [&]() { auto sc = std::make_unique<gpusc::Scratch>(); for (uint32_t i = nxt.fetch_add(1, std::memory_order_relaxed); i < njobs; i = nxt.fetch_add(1, std::memory_order_relaxed)) sc->compile_one(in_buf, jobs[i], tgt, out_buf, ocap32, &cursor, res_out[i]); };
+        auto run = [&]() { auto sc = std::make_unique<gpusc::Scratch>(); for (uint32_t i = nxt.fetch_add(1, std::memory_order_relaxed); i < njobs; i = nxt.fetch_add(1, std::memory_order_relaxed)) {
+            uint32_t t = 0;
+            if (rank) { uint32_t* ci = costs + size_t(i) * ntunes; for (uint32_t k = 0; k < ntunes; ++k) ci[k] = sc->try_one(in_buf, jobs[i], tgt, tunes[k]); t = gpusc::best_tune(ci, ntunes); }
+            sc->compile_one(in_buf, jobs[i], tgt, tunes[t], out_buf, ocap32, &cursor, res_out[i]);
+        } };
         if (workers <= 1) run();
         else { std::vector<std::thread> ths; ths.reserve(workers); for (uint32_t t = 0; t < workers; ++t) ths.emplace_back(run); for (auto& th : ths) th.join(); }
         out_written = calc_written(); kern_ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
     } else {
         if (c->kind == GPUSC_BACKEND_CUDA && c->cuCtxSetCurrent(c->cu_ctx) != 0) return GPUSC_ERR_GPU_RUNTIME;
-        size_t sc_b = size_t(workers) * sizeof(gpusc::Scratch), jb_b = size_t(njobs) * sizeof(GpuscShaderJob), rs_b = size_t(njobs) * sizeof(GpuscShaderResult);
+        size_t sc_b = size_t(workers) * sizeof(gpusc::Scratch), jb_b = size_t(njobs) * sizeof(GpuscShaderJob), rs_b = size_t(njobs) * sizeof(GpuscShaderResult), tn_b = size_t(ntunes) * sizeof(GpuscTune);
         if (!ensure_dev(c, c->b_sc, sc_b) || !ensure_dev(c, c->b_in, in_bytes) || !ensure_dev(c, c->b_job, jb_b) ||
-            !ensure_dev(c, c->b_out, out_cap_bytes) || !ensure_dev(c, c->b_cur, 16) || !ensure_dev(c, c->b_res, rs_b)) return GPUSC_ERR_GPU_RUNTIME;
+            !ensure_dev(c, c->b_out, out_cap_bytes) || !ensure_dev(c, c->b_cur, 16) || !ensure_dev(c, c->b_res, rs_b) ||
+            !ensure_dev(c, c->b_tun, tn_b) || !ensure_dev(c, c->b_cost, rank ? ncost * 4u : 4u)) return GPUSC_ERR_GPU_RUNTIME;
         uint64_t zero = 0;
-        if (!stage_h2d(c, c->b_in.ptr, c->h_in, in_buf, in_bytes) || !stage_h2d(c, c->b_job.ptr, c->h_job, jobs, jb_b) || !copy_h2d(c, c->b_cur.ptr, &zero, 8)) return GPUSC_ERR_GPU_RUNTIME;
+        if (!stage_h2d(c, c->b_in.ptr, c->h_in, in_buf, in_bytes) || !stage_h2d(c, c->b_job.ptr, c->h_job, jobs, jb_b) || !copy_h2d(c, c->b_cur.ptr, &zero, 8) || !copy_h2d(c, c->b_tun.ptr, tunes, tn_b)) return GPUSC_ERR_GPU_RUNTIME;
         auto t1 = Clock::now();
-        void* args[] = {&c->b_in.ptr, &c->b_job.ptr, &njobs, &tgt, &c->b_out.ptr, &ocap32, &c->b_cur.ptr, &c->b_res.ptr, &c->b_sc.ptr, &workers};
-        int err = c->launch(c->fn, (workers + c->block_sz - 1u) / c->block_sz, 1, 1, c->block_sz, 1, 1, 0, nullptr, args, nullptr) || c->sync();
+        void* args[] = {&c->b_in.ptr, &c->b_job.ptr, &njobs, &tgt, &c->b_out.ptr, &ocap32, &c->b_cur.ptr, &c->b_res.ptr, &c->b_sc.ptr, &workers, &c->b_tun.ptr, &ntunes, &c->b_cost.ptr, nullptr};
+        int err = 0;
+        for (uint32_t pass = rank ? 0u : 1u; pass < 2u && !err; ++pass) {
+            args[13] = &pass;
+            err = c->launch(c->fn, (workers + c->block_sz - 1u) / c->block_sz, 1, 1, c->block_sz, 1, 1, 0, nullptr, args, nullptr) || c->sync();
+        }
         auto t2 = Clock::now();
         if (err != 0 || !stage_d2h(c, res_out, c->h_res, c->b_res.ptr, rs_b)) return GPUSC_ERR_GPU_RUNTIME;
+        if (rank && costs && !stage_d2h(c, costs, c->h_cost, c->b_cost.ptr, ncost * 4u)) return GPUSC_ERR_GPU_RUNTIME;
         out_written = calc_written();
         if (out_written && !stage_d2h(c, out_buf, c->h_out, c->b_out.ptr, out_written)) return GPUSC_ERR_GPU_RUNTIME;
         auto t3 = Clock::now();
@@ -288,6 +321,7 @@ GpuscStatus gpusc_compile_batch(
         kern_ms = std::chrono::duration<double, std::milli>(t2 - t1).count();
         dn_ms = std::chrono::duration<double, std::milli>(t3 - t2).count();
     }
+    if (chosen) for (uint32_t i = 0; i < njobs; ++i) chosen[i] = rank ? gpusc::best_tune(costs + size_t(i) * ntunes, ntunes) : 0u;
     if (stats) {
         uint32_t ok = 0, fail = 0; for (uint32_t i = 0; i < njobs; ++i) (res_out[i].status == GPUSC_OK ? ok : fail)++;
         *stats = {up_ms, kern_ms, dn_ms, up_ms + kern_ms + dn_ms, ok, fail, c->block_sz, workers, out_written};

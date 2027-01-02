@@ -35,19 +35,20 @@ static const char* target_name(GpuscTargetKind t) {
 int main(int argc, char** argv) {
     GpuscBackendKind backend = GPUSC_BACKEND_AUTO;
     GpuscTargetKind  target  = GPUSC_TARGET_RDNA3;
-    bool wrap = false; std::string kpath, out_path; uint32_t repeat = 1;
+    bool wrap = false; std::string kpath, out_path; uint32_t repeat = 1, search = 1;
     std::vector<fs::path> inputs;
 
     for (int i = 1; i < argc; ++i) {
         std::string a = argv[i];
         if (a == "-h" || a == "--help") {
-            std::printf("Usage: gpusc [--target rdna2|rdna3|rdna4|sm75|sm80|sm86|sm89] [--backend auto|hip|cuda|cpu] [--hsaco|--cubin] [--repeat N] <in.dxil|dir> [-o <out|dir>]\n");
+            std::printf("Usage: gpusc [--target rdna2|rdna3|rdna4|sm75|sm80|sm86|sm89] [--backend auto|hip|cuda|cpu] [--hsaco|--cubin] [--repeat N] [--search N] <in.dxil|dir> [-o <out|dir>]\n");
             return 0;
         } else if (a == "--target" && i + 1 < argc) { if (!parse_target(argv[++i], target)) { std::fprintf(stderr, "Unknown target: %s\n", argv[i]); return 1; } }
         else if (a == "--backend" && i + 1 < argc) { std::string b = argv[++i]; if (b == "hip") backend = GPUSC_BACKEND_HIP; else if (b == "cuda") backend = GPUSC_BACKEND_CUDA; else if (b == "cpu") backend = GPUSC_BACKEND_CPU; else if (b != "auto") { std::fprintf(stderr, "Unknown backend: %s\n", b.c_str()); return 1; } }
         else if (a == "--hsaco" || a == "--cubin") wrap = true;
         else if (a == "--kernel" && i + 1 < argc) kpath = argv[++i];
         else if (a == "--repeat" && i + 1 < argc) { repeat = uint32_t(std::strtoul(argv[++i], nullptr, 10)); if (!repeat) repeat = 1; }
+        else if (a == "--search" && i + 1 < argc) { search = uint32_t(std::strtoul(argv[++i], nullptr, 10)); if (!search) search = 1; }
         else if (a == "-o" && i + 1 < argc) out_path = argv[++i];
         else if (fs::is_directory(a)) {
             for (const auto& e : fs::directory_iterator(a)) { auto ext = e.path().extension().string(); if (e.is_regular_file() && (ext == ".dxil" || ext == ".cso" || ext == ".dxo")) inputs.push_back(e.path()); }
@@ -73,7 +74,8 @@ int main(int argc, char** argv) {
     for (uint32_t r = 0; r < repeat; ++r) for (size_t i = 0; i < inputs.size(); ++i) jobs[r * inputs.size() + i] = {file_off[i], uint32_t(files[i].size())};
 
     std::vector<uint8_t> out(njobs_sz * avg_cap); std::vector<GpuscShaderResult> res(njobs); GpuscBatchStats st{};
-    if (gpusc_compile_batch(ctx, target, packed.data(), packed.size(), jobs.data(), njobs, out.data(), out.size(), res.data(), &st) != GPUSC_OK) {
+    std::vector<GpuscTune> tunes(search); for (uint32_t i = 0; i < search; ++i) tunes[i] = gpusc_tune(target, i);
+    if (gpusc_compile_search(ctx, target, packed.data(), packed.size(), jobs.data(), njobs, tunes.data(), search, out.data(), out.size(), res.data(), nullptr, nullptr, &st) != GPUSC_OK) {
         std::fprintf(stderr, "Batch compilation failed.\n"); gpusc_destroy(ctx); return 1;
     }
     std::printf("[gpusc] Compiled %u/%u shaders (failed=%u) | e2e=%.3f ms (%.0f sh/s) | kernel=%.3f ms (%.0f sh/s) | up=%.3f, down=%.3f (%u KB)\n",

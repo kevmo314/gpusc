@@ -4,6 +4,9 @@
 namespace gpusc {
 
 struct SassEmitter {
+    // Fitted to timings on sm_75 and sm_89: one instruction, two or three operands read from one register bank, one stall cycle
+    static constexpr uint32_t COST_ISSUE = 64, COST_BANK2 = 12, COST_BANK3 = 40, COST_STALL = 1;
+    static constexpr uint64_t SLOT_OPS = 0x1B02071A80ull; // SEL FMNMX FSETP ISETP IADD3 LEA LOP3 SHF FMUL FADD FFMA IMAD: a, b, c in the usual fields
     uint64_t* buf;
     uint32_t  cap, len, n_patch, arch, patch_pos[1024], n_tramp, tramp_pos[64], tramp_src[64], tramp_dst[64];
     uint16_t  r_ready[256], p_ready[8], cyc, hz_end, patch_bb[1024];
@@ -17,6 +20,13 @@ struct SassEmitter {
     uint32_t  cv_pos[MAX_BBS];
     uint32_t  n_kp, kp_val[8]; uint8_t kp_r[8];     // 64-bit addends {value, 0} held in register pairs
     bool      ov, is_3d;
+    uint32_t  n_lit, lit_v[16], lit_w, n_want, want_v[32], want_w[32], free_r; uint8_t lit_r[16]; // literals held in registers; weight of the block emitted now (0 = not in a loop); literals its code asked for
+    // Two pipes accept one instruction every two cycles each: integer / logic / moves (0) and multiply (1), which up to sm_80 also takes
+    // float arithmetic; later chips run that at full rate elsewhere
+    uint16_t  bal[MAX_BBS][3];                      // per block, as first emitted: pipe 0, pipe 1, pipe 0 instructions with a pipe 1 equivalent
+    int32_t   pn[3], quota[3], moved; uint32_t last_pipe; bool balance; // the same for the block being emitted, and how many were moved to pipe 1
+    uint64_t  cost;
+    bool      reuse; uint32_t ru_idx, ru_s[3];       // previous ALU instruction and its operand registers, by slot (255 = none)
     GpuscStatus st;
 
     HD_FAST bool is_sm75() const { return arch == GPUSC_TARGET_SM75; }
@@ -35,16 +45,27 @@ struct SassEmitter {
             uint64_t& ph = buf[len * 2u - 1u]; uint32_t need = hz_end > cyc ? uint32_t(hz_end - cyc) : 0u; if (need < 5u) need = 5u; if (need > 15u) need = 15u;
             if (((ph >> 41) & 0xFu) < need) ph = (ph & ~(0x1Full << 41)) | (uint64_t(need) << 41) | ((need <= 11u ? 1ull : 0ull) << 45);
         }
-        cyc = hz_end = 0; ac_ok = false;
+        cyc = hz_end = 0; ac_ok = false; ru_idx = 0;
         for (uint32_t i = 0; i < 8u; ++i) p_ready[i] = p_slow[i] = 0;
         for (uint32_t i = 0; i < 256u; ++i) r_cls[i] = K_NONE;
     }
 
+    // MOV SEL FSEL FMNMX FSETP ISETP IADD3 LEA LOP3 IMNMX SHF : FMUL FADD FFMA IMAD IMAD.WIDE IMAD.HI (the last two count twice)
+    static constexpr uint64_t PIPE0 = 0x2871B84ull, PIPE1 = 0xB000000000ull, PIPE_F = 0xB00000000ull;
+    HD_FAST uint32_t pipe_of(uint64_t lo) const { uint32_t o = uint32_t(lo) & 0x1FFu; uint64_t p1 = arch <= GPUSC_TARGET_SM80 ? PIPE1 | PIPE_F : PIPE1; return o > 0x3Fu ? 2u : ((PIPE0 >> o) & 1ull ? 0u : ((p1 >> o) & 1ull ? 1u : 2u)); }
+    // Send the next convertible instruction to pipe 1?
+    HD_FAST bool to_pipe1() {
+        pn[2]++; if (!balance) return false;
+        int32_t left = quota[2]-- , want = (quota[0] - quota[1] + 1) / 2 - moved;
+        if (want <= 0 || (last_pipe != 0u && want < left)) return false;
+        ++moved; return true;
+    }
     HD_STAGE uint32_t ins(uint64_t lo, uint64_t hi,
                          const uint32_t* srcs, uint32_t nsrc, uint32_t rd_p, // rd_p / wr_p: predicate masks
                          uint32_t dst, uint32_t dst_n,
                          uint32_t wr_p, bool var_lat, bool rd_bar, bool sync_all, bool is_br, uint32_t cls = K_INT) {
         if (var_lat || rd_bar) cls = K_MEM;
+        last_pipe = pipe_of(lo); if (last_pipe < 2u) pn[last_pipe] += last_pipe && ((lo & 0x1FFu) == 0x25u || (lo & 0x1FFu) == 0x27u) ? 2 : 1;
         uint32_t ccls = cls == K_WIDE ? uint32_t(K_IMAD) : cls;
         uint32_t wm = 0, need = 1;
         for (uint32_t i = 0; i < nsrc; ++i) {
@@ -95,16 +116,39 @@ struct SassEmitter {
     }
 
     HD_STAGE void alu(uint64_t op, uint64_t hi, uint32_t d, uint32_t a, uint32_t b, uint32_t c = 255, bool imm_b = false, uint32_t cls = K_INT, uint32_t rd_p = 0, uint32_t wr_p = 0, uint32_t dn = 1) {
+        if (!rd_p && !wr_p && dn == 1u) {
+            uint32_t o = uint32_t(op) & 0xFFFu;
+            if (o == 0x210u && (hi >> 13) == 0x3FFFu) { // x + y, x - y, -x as x * 1 +- y
+                uint32_t r[3] = {a, b, c}, n = 0, x = 255, y = 255; bool sg[3] = {(hi & 0x100u) != 0, (op >> 63) != 0, (hi & 0x800u) != 0}, ny = false;
+                for (uint32_t k = 0; k < 3u; ++k) if (r[k] < 255u) { ++n; if (y == 255u || sg[k]) { if (y != 255u) { if (ny) n = 9; x = y; } y = r[k]; ny = sg[k]; } else x = r[k]; }
+                if (n && n < 3u && to_pipe1()) { op = n == 2u ? 0x7824u : 0x7224u; a = x; b = n == 2u ? 1u : 255u; c = y; hi = 0x078E0000ull | (n == 2u || ny ? 0x200u : 0u) | (ny ? 0x800u : 0u) | y; imm_b = n == 2u; cls = K_IMAD; }
+            } else if (o == 0x819u && hi == 0x6FFu) { if (to_pipe1()) { op = 0x7824u; b = 1u << (b & 31u); hi = 0x078E00FFu; cls = K_IMAD; } }
+            else if (o == 0x211u && (hi >> 16) == 0x078Eu && (hi & 0xFFu) == 0xFFu) { if (to_pipe1()) { op = 0x7824u; c = b; b = 1u << ((hi >> 11) & 31u); hi = 0x078E0000u | c; imm_b = true; cls = K_IMAD; } }
+        }
         uint32_t ss[3] = {a, imm_b ? 255u : b, c};
         uint64_t lo = (uint64_t(b) << 32) | (uint64_t(a) << 24) | (uint64_t(d) << 16) | op;
-        ins(lo, hi, ss, 3, rd_p, d, dn, wr_p, false, false, false, false, cls);
+        uint32_t idx = ins(lo, hi, ss, 3, rd_p, d, dn, wr_p, false, false, false, false, cls);
+        if (!reuse || ov) return;
+        // Operand latches are numbered like the encoding slots, except that an adder's second operand uses the third one.
+        // Only operations whose mapping is known take part
+        uint32_t form = uint32_t(op >> 9) & 7u, o = uint32_t(op) & 0x1FFu; if (form != 1u) ss[1] = 255u; if (form != 1u && form != 4u) ss[2] = 255u;
+        if (o == 0x21u) { if (form == 1u) ss[2] = ss[1]; ss[1] = 255u; }
+        else if (o > 0x24u || !((SLOT_OPS >> o) & 1ull)) return;
+        // An operand register read again in the same slot by the next instruction stays latched, but only across a delay of at most
+        // two cycles: in a longer gap another warp may issue and overwrite the latch
+        if (idx && ru_idx == idx && ((buf[idx * 2u - 1u] >> 41) & 15u) <= 2u && !((buf[idx * 2u + 1u] >> 52) & 0x3Fu)) for (uint32_t k = 0; k < 3u; ++k) if (ss[k] < 255u && ss[k] == ru_s[k]) buf[idx * 2u - 1u] |= 1ull << (58u + k);
+        ru_idx = idx + 1u; for (uint32_t k = 0; k < 3u; ++k) ru_s[k] = (ss[k] >= d && ss[k] < d + dn) ? 255u : ss[k];
     }
     HD_STAGE void vop(uint64_t lo, uint64_t hi, uint32_t d, uint32_t dn, uint32_t s0, uint32_t s1 = 255, uint32_t s2 = 255, uint32_t s3 = 255) {
         uint32_t ss[4] = {s0, s1, s2, s3};
         ins(lo, hi, ss, 4, 0, d, dn, 0, true, true, false, false);
     }
 
-    HD_FAST void mv(uint64_t op, uint32_t b, uint32_t d, uint32_t src) { ins((uint64_t(b) << 32) | (uint64_t(d) << 16) | op, 0x0F00, &src, 1, 0, d, 1, 0, false, false, false, false); }
+    HD_FAST void mv(uint64_t op, uint32_t b, uint32_t d, uint32_t src) {
+        if (op != 0x7A02u && to_pipe1()) { // 0 * 0 + b
+            bool r = op == 0x7202u; ins((uint64_t(r ? 255u : b) << 32) | (255ull << 24) | (uint64_t(d) << 16) | (r ? 0x7224ull : 0x7424ull), 0x078E0000ull | (r ? b : 255u), &src, 1, 0, d, 1, 0, false, false, false, false, K_IMAD); return;
+        }
+        ins((uint64_t(b) << 32) | (uint64_t(d) << 16) | op, 0x0F00, &src, 1, 0, d, 1, 0, false, false, false, false); }
     HD_FAST void s_mov(uint32_t d, uint32_t s)       { if (d != s) mv(0x7202, s, d, s); }
     HD_FAST void s_mov_imm(uint32_t d, uint32_t imm) { mv(0x7802, imm, d, 255); }
     HD_FAST void s_mov_cb(uint32_t d, uint32_t off)  { mv(0x7A02, (off >> 2) << 8, d, 255); }
@@ -150,6 +194,7 @@ struct SassEmitter {
     HD_FAST void s_add3(uint32_t d, uint32_t a, bool na, uint32_t b, bool nb, bool imm, uint32_t c, bool nc) {
         alu((imm ? 0x7810ull : 0x7210ull) | (nb ? (1ull << 63) : 0ull), 0x07FFE000ull | (na ? 0x100ull : 0ull) | (nc ? 0x800ull : 0ull) | c, d, a, b, c, imm);
     }
+    HD_FAST void s_rotl_imm(uint32_t d, uint32_t a, uint32_t sh)                                { alu(0x7819, 0x00010E00ull | a, d, a, sh & 31u, a, true); }
     HD_FAST void s_shl(uint32_t d, uint32_t a, uint32_t sh)                                     { alu(0x7219, 0x000006FFull, d, a, sh); }
     HD_FAST void s_shl_imm(uint32_t d, uint32_t a, uint32_t sh)                                 { alu(0x7819, 0x000006FFull, d, a, sh & 31u, 255, true); }
     HD_FAST void s_shr(uint32_t d, uint32_t a, uint32_t sh, bool sgn)                           { alu(0x7219, (sgn ? 0x00011400ull : 0x00011600ull) | a, d, 255, sh, a); }
@@ -263,7 +308,12 @@ struct SassEmitter {
     }
 
     HD_STAGE uint32_t load_v(const IrState& ir, uint32_t vid, uint32_t tmp) {
-        if (ir.is_const(vid)) { uint32_t b = ir.cbits(vid); if (!b) return 255u; s_mov_imm(tmp, b); return tmp; }
+        if (ir.is_const(vid)) {
+            uint32_t b = ir.cbits(vid), k = 0; if (!b) return 255u;
+            for (; k < n_lit; ++k) if (lit_v[k] == b) { quota[0]--; quota[2]--; return lit_r[k]; } // one move less than planned
+            if (lit_w) { for (k = 0; k < n_want && want_v[k] != b; ++k) {} if (k < 32u) { if (k == n_want) { want_v[n_want] = b; want_w[n_want++] = 0; } want_w[k] += lit_w; } }
+            s_mov_imm(tmp, b); return tmp;
+        }
         return ir.val[vid].reg;
     }
     HD_STAGE uint32_t load_vh(const IrState& ir, uint32_t vid, uint32_t tmp) {
@@ -338,7 +388,7 @@ struct SassEmitter {
                 h.pad = uint8_t(2u + t);
             }
         }
-        plan_addends(ir, r);
+        plan_addends(ir, r); free_r = r;
         if (n_tab && r + 2u > ir.max_reg) { ir.max_reg = (r + 2u + 7u) & ~7u; if (ir.max_reg > 255u) ir.max_reg = 255u; }
         return GPUSC_OK;
     }
@@ -408,6 +458,7 @@ struct SassEmitter {
         uint32_t x = ir.iop(fm, 0), y = ir.iop(fm, 1);
         if (in.op == 0u && fm.op == 2u) { imad3(ir, d, x, y, z); return; }
         if (in.op == 0u && fm.op == 7u) { uint32_t a = load_v(ir, x, 3); bool k = ir.is_const(z) && ir.cbits(z); s_lea(d, a, k ? ir.cbits(z) : load_v(ir, z, 7), ir.cint(y), k); return; }
+        if (in.op == 0u && fm.op == 8u) { uint32_t a = load_v(ir, x, 3); s_lea_hi(d, a, load_v(ir, z, 7), 32u - (ir.cint(y) & 31u), false); return; }
         uint32_t v[3] = {x, y, z}; bool ng[3] = {false, in.op == 0u && fm.op == 1u, false}; uint32_t k = 3;
         for (uint32_t i = 0; i < 3u; ++i) if (ir.is_const(v[i]) && ir.cbits(v[i])) k = i;
         if (k < 3u && k != 1u) { uint32_t t = v[k]; v[k] = v[1]; v[1] = t; bool b = ng[k]; ng[k] = ng[1]; ng[1] = b; }
@@ -455,7 +506,7 @@ struct SassEmitter {
         if (d >> 31) d = 0u - d;
         return true;
     }
-    HD_STAGE void plan_addends(IrState& ir, uint32_t r) {
+    HD_STAGE void plan_addends(IrState& ir, uint32_t& r) {
         n_kp = 0;
         for (uint32_t i = 0; i < ir.ninst; ++i) {
             const Inst& in = ir.inst[i]; if (in.kind != I_BINOP || in.op < 3u || in.op > 6u || ir.is_f(in.ty) || ir.is_64(in.ty) || !ir.is_const(ir.iop(in, 1))) continue;
@@ -803,6 +854,7 @@ struct SassEmitter {
                         break;
                     }
                     if (in.op >= 10 && in.op <= 12 && ir.is_const(ir.iop(in, 1)) && !ir.is_const(ir.iop(in, 0))) { s_lop3_imm(d, ir.val[ir.iop(in, 0)].reg, ir.cbits(ir.iop(in, 1)), L[in.op - 10]); break; }
+                    if (in.op == 14) { s_rotl_imm(d, load_v(ir, ir.iop(in, 0), 3), ir.cint(ir.iop(in, 1))); break; }
                     if (in.op == 13) { const Inst& qi = ir.inst[ir.val[ir.iop(in, 1)].lo]; s_imad_imm(d, ir.val[ir.iop(in, 1)].reg, 0u - ir.cint(ir.iop(qi, 1)), load_v(ir, ir.iop(in, 0), 3)); break; }
                     if (in.op >= 3 && in.op <= 6 && ir.is_const(ir.iop(in, 1)) && ir.cint(ir.iop(in, 1))) { emit_div_const(ir, in, d, load_v(ir, ir.iop(in, 0), 10)); break; }
                     if (in.op == 3 || in.op == 5) { uint32_t n = load_v(ir, ir.iop(in, 0), 10), q = load_v(ir, ir.iop(in, 1), 11); emit_udiv_rem(d, n, q, in.op == 5); break; }
@@ -1060,14 +1112,52 @@ struct SassEmitter {
         return false;
     }
 
+    // Estimated run time: walk the code once, each block weighted by 8^loop depth
+    HD_STAGE uint64_t estimate(const IrState& ir, const uint32_t* bb_pos) const {
+        uint64_t tot = 0; uint32_t i = 0;
+        for (uint32_t ri = 0; ri <= ir.rpo_n; ++ri) { // part 0 is the code before the first block
+            uint32_t end = ri < ir.rpo_n ? bb_pos[ir.rpo[ri]] : len, sh = ri ? 3u * ir.ldep[ri - 1u] : 0u, n = end - i, t = 0, bk = 0, pu[3] = {0, 0, 0}, latched = 0, bd[6] = {};
+            for (; i < end; ++i) {
+                uint64_t h = buf[i * 2u + 1u]; uint32_t op = uint32_t(buf[i * 2u]) & 0x1FFu, wb = uint32_t(h >> 46) & 7u, wm = uint32_t(h >> 52) & 0x3Fu;
+                for (uint32_t b = 0; b < 6u; ++b) if ((wm >> b & 1u) && bd[b] > t) t = bd[b];
+                if (wb < 6u) bd[wb] = t + ((op & 0x1F0u) == 0x180u ? 100u : 20u); // memory : everything else of variable latency
+                t += uint32_t(h >> 41) & 15u; pu[pipe_of(buf[i * 2u])] += (op == 0x25u || op == 0x27u) ? 2u : 1u;
+                if (op <= 0x27u && ((SLOT_OPS | 0xA000000000ull) >> op & 1ull)) { // registers of bank 0 and 1 (odd, even) that are not still latched
+                    uint64_t lo = buf[i * 2u]; uint32_t r[3] = {uint32_t(lo >> 24) & 255u, ((lo >> 9) & 7u) == 1u ? uint32_t(lo >> 32) & 255u : 255u, uint32_t(h) & 255u}, c[2] = {0, 0};
+                    for (uint32_t k = 0; k < 3u; ++k) if (r[k] < 255u && !(latched >> ((op == 0x21u && k == 1u) ? 2u : k) & 1u) && !(k && r[k] == r[0]) && !(k == 2u && r[2] == r[1])) c[r[k] & 1u]++;
+                    uint32_t m = c[0] > c[1] ? c[0] : c[1]; bk += m == 3u ? COST_BANK3 : (m == 2u ? COST_BANK2 : 0u);
+                }
+                latched = uint32_t(h >> 58) & 7u;
+            }
+            uint32_t pm = 2u * (pu[0] > pu[1] ? pu[0] : pu[1]); if (pm > n) n = pm;
+            tot += uint64_t(n * COST_ISSUE + bk + (t > n ? t - n : 0u) * COST_STALL) << sh;
+        }
+        return tot;
+    }
+
     HD_STAGE GpuscStatus emit(IrState& ir, uint32_t target_arch, uint8_t* out_bytes, uint32_t out_cap_bytes, uint32_t& out_len_bytes) {
         buf = reinterpret_cast<uint64_t*>(out_bytes);
         cap = out_cap_bytes >> 3; len = 0; ov = false; st = GPUSC_OK; arch = target_arch;
-        n_patch = 0; n_tramp = 0; ir.nhdl = 0; ncglob = 0;
+        reuse = (ir.tn.nv & 2u) != 0u; ru_idx = 0;
+        ir.nhdl = 0; n_lit = n_want = 0;
         is_3d = (ir.nt[1] > 1u || ir.nt[2] > 1u);
         if (!ir.alloc_regs(RaCfg{12, 240, 252, 0x10000u, 2, 8, false, 2, 0, 0, 8, 3, 4, false})) return GPUSC_ERR_OUT_OF_SCRATCH;
         GpuscStatus be = bind_all(ir); if (be != GPUSC_OK) return be;
+        balance = false; be = emit_code(ir, out_len_bytes); if (be != GPUSC_OK) return be;
+        if (ir.tn.nv & 4u) for (uint32_t ri = 0; ri < ir.rpo_n; ++ri) if (bal[ri][0] > bal[ri][1] + 1u && bal[ri][2]) balance = true;
+        if (!balance && (!n_want || !ir.tn.lits)) return be;
+        // Emit again with the literals used most inside loops in registers
+        for (; n_want && n_lit < ir.tn.lits && free_r + 3u <= 252u; ++n_lit, ++free_r) {
+            uint32_t b = 0; for (uint32_t k = 1; k < n_want; ++k) if (want_w[k] > want_w[b]) b = k;
+            if (!want_w[b]) break;
+            lit_v[n_lit] = want_v[b]; lit_r[n_lit] = uint8_t(free_r); want_w[b] = 0;
+        }
+        if (free_r + 2u > ir.max_reg) { ir.max_reg = (free_r + 2u + 7u) & ~7u; if (ir.max_reg > 255u) ir.max_reg = 255u; }
+        return emit_code(ir, out_len_bytes);
+    }
 
+    HD_STAGE GpuscStatus emit_code(IrState& ir, uint32_t& out_len_bytes) {
+        len = 0; n_patch = n_tramp = ncglob = ru_idx = lit_w = 0; last_pipe = 2; moved = 0; for (uint32_t k = 0; k < 3u; ++k) pn[k] = quota[k] = 0;
         cyc = hz_end = 0; ac_ok = false; for (uint32_t i = 0; i < 8u; ++i) p_ready[i] = p_slow[i] = 0;
         next_bar = 0; wbar_live = rbar_live = 0;
         for (uint32_t i = 0; i < 256u; ++i) { r_ready[i] = 0; wbar[i] = rbar[i] = 0; r_cls[i] = K_NONE; }
@@ -1117,6 +1207,7 @@ struct SassEmitter {
         if (n_tab) { s_mov_cb(10, 0x180); s_mov_cb(11, 0x184); for (uint32_t t = 0; t < n_tab; ++t) s_ldg(tab_r[t], 10, tab_slot[t] * 8u, 1); }
 
         for (uint32_t k = 0; k < n_kp; ++k) { s_mov_imm(kp_r[k], kp_val[k]); s_mov_imm(kp_r[k] + 1u, 0); }
+        for (uint32_t k = 0; k < n_lit; ++k) s_mov_imm(lit_r[k], lit_v[k]);
 
         plan_conv(ir);
         uint32_t bb_pos[MAX_BBS];
@@ -1124,7 +1215,8 @@ struct SassEmitter {
         for (uint32_t ri = 0; ri < ir.rpo_n && st == GPUSC_OK; ++ri) {
             uint32_t b = ir.rpo[ri], nb = (ri + 1u < ir.rpo_n) ? ir.rpo[ri + 1u] : 0xFFFFFFFFu;
             reset_sched();
-            bb_pos[b] = len;
+            for (uint32_t k = 0; k < 3u; ++k) { if (ri && !balance) bal[ri - 1u][k] = uint16_t(pn[k]); pn[k] = 0; quota[k] = balance ? bal[ri][k] : 0; }
+            moved = 0; bb_pos[b] = len; lit_w = ir.ldep[ri] ? 1u << (3u * ir.ldep[ri]) : 0u;
             if (cv_d[ri] != 0xFFFFu) { patch_bra(cv_pos[cv_d[ri]], len); s_bsync(cv_k[cv_d[ri]]); }
             for (uint32_t p = ir.tmp.ra.bs[ri], e = ir.tmp.ra.be[ri]; p <= e && st == GPUSC_OK; ++p) {
                 uint32_t ii = ir.tmp.ra.order[p];
@@ -1132,6 +1224,7 @@ struct SassEmitter {
                 emit_inst(ir, ii, nb);
             }
         }
+        lit_w = 0; for (uint32_t k = 0; k < 3u; ++k) { if (ir.rpo_n && !balance) bal[ir.rpo_n - 1u][k] = uint16_t(pn[k]); quota[k] = 0; }
         for (uint32_t t = 0; t < n_tramp && st == GPUSC_OK; ++t) {
             reset_sched(); patch_bra(tramp_pos[t], len);
             emit_phi_copies(ir, tramp_src[t], tramp_dst[t]);
@@ -1140,7 +1233,7 @@ struct SassEmitter {
         for (uint32_t i = 0; i < n_patch; ++i) patch_bra(patch_pos[i], bb_pos[patch_bb[i]]);
         if (st != GPUSC_OK) return st;
         if (ov) return GPUSC_ERR_OUTPUT_TOO_SMALL;
-        out_len_bytes = len * 16u; return GPUSC_OK;
+        cost = estimate(ir, bb_pos); out_len_bytes = len * 16u; return GPUSC_OK;
     }
 };
 

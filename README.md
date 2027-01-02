@@ -37,6 +37,9 @@ make AMD_ARCH=gfx1100 CUDA_ARCH=sm_89
 ./build/gpusc --backend hip  --target rdna3 --repeat 512 shaders/compiled/dxil
 ./build/gpusc --backend cuda --target sm89  --repeat 512 shaders/compiled/dxil
 ./build/gpusc --backend cpu  --target sm75  shaders/compiled/dxil
+
+# Compile each shader under N code generator settings in parallel and keep the one estimated to run fastest
+./build/gpusc --target rdna3 --search 32 shaders/compiled/dxil -o out_rdna3/
 ```
 
 ### Tests & Benchmarks
@@ -46,6 +49,7 @@ make test                                                                      #
 make test-sass                                                                 # 4/4 SASS targets bit-exact + 21/21 live RTX 4090 (sm_89) & RTX 2070 SUPER (sm_75) execution
 make bench                                                                     # End-to-end bulk throughput (256..16,384 shaders, RDNA3 & SASS)
 make build/ref_amdclang.hsaco build/bench_exec_eff && ./build/bench_exec_eff   # Emitted RDNA3 runtime vs AMD LLVM -O3 -ffast-math
+make tune TUNE_TARGET=1 TRAIN=dir HELDOUT=dir                                  # Evolve better default settings on the GPU (10,240 settings x 48 shaders in ~4 s)
 ```
 
 ## Emitted ISA Performance

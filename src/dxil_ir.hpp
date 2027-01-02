@@ -40,7 +40,7 @@ struct IrState {
     int32_t  ep_fn;
     union {
         struct { BlockInfo bi[MAX_BI]; AbbrevTable ab_mod, ab_cur, ab_cst; } dec;
-        struct { uint16_t order[MAX_INSTS], last_use[MAX_VALS], dpos[MAX_VALS], bs[MAX_BBS], be[MAX_BBS]; uint16_t rp[MAX_BBS]; uint8_t sgrp[MAX_VALS], hint[MAX_VALS]; uint16_t phi_of[MAX_VALS]; } ra;
+        struct { uint16_t order[MAX_INSTS], last_use[MAX_VALS], dpos[MAX_VALS], bs[MAX_BBS], be[MAX_BBS]; uint16_t rp[MAX_BBS]; uint8_t sgrp[MAX_VALS], hint[MAX_VALS]; uint16_t phi_of[MAX_VALS], mate[MAX_VALS][2]; } ra;
     } tmp;
     Type ty[MAX_TYPES];
     Func fn[MAX_FUNCS];
@@ -48,6 +48,8 @@ struct IrState {
     uint16_t rpo[MAX_BBS];
     uint8_t  cb_reg[128], use_cnt[MAX_VALS];
     CbGrp    cbg[32];
+    GpuscTune tn;
+    uint8_t  ldep[MAX_BBS];          // loop depth, by position in rpo
     Ctr      ctr[4];
     uint32_t cb_off[128], op_pool[MAX_OP_POOL], cpool[MAX_CPOOL];
     uint16_t fma_skip[(MAX_INSTS + 15) >> 4];
@@ -679,6 +681,102 @@ struct IrState {
         }
     }
 
+    // Value-preserving cleanup: recognise rotates, drop unused arithmetic, move loop-invariant arithmetic ahead of its loop
+    HD_STAGE void simplify() {
+        auto use = [&](uint32_t v) { if (v < nval && use_cnt[v] < 255u) use_cnt[v]++; };
+        auto unuse = [&](uint32_t v) { if (v < nval && use_cnt[v] && use_cnt[v] < 255u) use_cnt[v]--; };
+        auto def = [&](uint32_t v, uint32_t op) -> const Inst* { // v = x op constant
+            if (v >= nval || val[v].kind != V_INST) return nullptr;
+            const Inst& d = inst[val[v].lo]; return d.kind == I_BINOP && d.op == op && !is_64(d.ty) && is_const(iop(d, 1)) && !is_const(iop(d, 0)) ? &d : nullptr;
+        };
+        for (uint32_t i = 0; i < nval; ++i) use_cnt[i] = 0;
+        for (uint32_t i = 0; i < ninst; ++i) { if (inst[i].kind == I_PHI) for (uint32_t k = 0; k < inst[i].n; ++k) use(phi_v(inst[i], k)); else for_each_op(inst[i], use); }
+        // (x << c) | (x >> (32 - c))  ->  BINOP 14 = rotate left
+        for (uint32_t i = 0; i < ninst; ++i) {
+            Inst& in = inst[i]; if (in.kind != I_BINOP || (in.op != 0u && in.op != 11u && in.op != 12u) || in.ty >= nty || ty[in.ty].kind != T_INT || ty[in.ty].bw != 32u) continue;
+            for (uint32_t s = 0; s < 2u; ++s) {
+                const Inst *l = def(iop(in, s), 7u), *r = def(iop(in, s ^ 1u), 8u); if (!l || !r || iop(*l, 0) != iop(*r, 0)) continue;
+                uint32_t c = cint(iop(*l, 1)); if (!c || c > 31u || cint(iop(*r, 1)) != 32u - c) continue;
+                uint32_t a = iop(in, 0), b = iop(in, 1), x = iop(*l, 0), k = iop(*l, 1);
+                in.op = 14; set_op(in, 0, x); set_op(in, 1, k); use(x); use(k); unuse(a); unuse(b); break;
+            }
+        }
+        for (uint32_t i = ninst; i-- > 0;) if (is_pure_alu(inst[i]) && inst[i].vid < nval && !use_cnt[inst[i].vid]) { for_each_op(inst[i], unuse); inst[i].kind = I_NONE; }
+        uint32_t w = 0;
+        for (uint32_t b = 0; b < nbb; ++b) {
+            uint32_t s = bb[b].first, e = s + bb[b].n; bb[b].first = w;
+            for (uint32_t i = s; i < e; ++i) if (inst[i].kind != I_NONE) { if (w != i) inst[w] = inst[i]; if (inst[w].vid < nval) val[inst[w].vid].lo = w; ++w; }
+            bb[b].n = w - bb[b].first;
+        }
+        ninst = w;
+        if (has_backedge && tn.licm) hoist_invariants();
+    }
+    // Constant-buffer values are read at shader entry, wherever the load stands
+    HD_FAST bool is_entry_cb(uint32_t v) const { const Inst& d = inst[val[v].lo]; return d.kind == I_EXTVAL && val[iop(d, 0)].kind == V_INST && is_hoistable_cb(inst[val[iop(d, 0)].lo], 0x10000u); }
+    HD_STAGE void hoist_invariants() {
+        uint32_t left = tn.licm;
+        for (uint32_t hi = rpo_n; hi-- > 1u && left;) { // inner loops first
+            uint32_t h = rpo[hi], pre = 0xFFFFu, np = 0; uint64_t body[4] = {}; bool any = false;
+            for (uint32_t j = 0; j < rpo_n; ++j) if (bs_get(succ[rpo[j]], h)) { if (j >= hi) { bs_set(body, rpo[j]); any = true; } else { pre = rpo[j]; ++np; } }
+            if (!any || np != 1u) continue;
+            bs_set(body, h); bool ok = true;
+            for (bool ch = true; ch && ok;) {
+                ch = false;
+                for (uint32_t j = rpo_n; j-- > 0;) {
+                    uint32_t b = rpo[j]; if (bs_get(body, b)) continue;
+                    bool in_b = false; for (uint32_t k = 0; k < 4u; ++k) { uint64_t x = succ[b][k] & body[k]; if (k == (h >> 6)) x &= ~(1ull << (h & 63u)); if (x) in_b = true; }
+                    if (in_b) { if (j < hi) { ok = false; break; } bs_set(body, b); ch = true; } // entered other than through h
+                }
+            }
+            if (!ok) continue;
+            // Insert before the branch ending the block ahead of the loop, and before the comparison feeding it
+            uint32_t at = bb[pre].first + bb[pre].n - 1u, cv = 0xFFFFFFFFu;
+            if (inst[at].kind == I_BRC && at > bb[pre].first && inst[at - 1u].kind == I_CMP && inst[at - 1u].vid == iop(inst[at], 2)) cv = inst[--at].vid;
+            auto outside = [&](uint32_t v) { return v != cv && (v >= nval || val[v].kind != V_INST || !bs_get(body, inst[val[v].lo].bb) || is_entry_cb(v)); };
+            auto inv = [&](const Inst& d) { bool r = true; for_each_op(d, [&](uint32_t v) { if (!outside(v)) r = false; }); return r; };
+            auto fmul = [&](const Inst& d) { return d.kind == I_BINOP && d.op == 2u && is_f(d.ty) && (d.fmf & 1u); };
+            auto move = [&](uint32_t i) { // to position `at`
+                Inst t = inst[i]; for (uint32_t j = i; j > at; --j) { inst[j] = inst[j - 1u]; if (inst[j].vid < nval) val[inst[j].vid].lo = j; }
+                uint32_t from = t.bb; t.bb = uint16_t(pre); inst[at] = t; val[t.vid].lo = at; ++at; --left;
+                for (uint32_t b = 0; b < nbb; ++b) if (bb[b].first >= at && bb[b].first <= i) bb[b].first++;
+                bb[pre].n++; bb[from].n--;
+            };
+            for (uint32_t ri = hi; ri < rpo_n && left; ++ri) {
+                uint32_t b = rpo[ri]; if (!bs_get(body, b) || bb[b].first <= at) continue;
+                if (b != h) { // only blocks every iteration runs: without b no branch leads back to h
+                    uint64_t seen[4] = {}, todo[4] = {}; bs_set(todo, h); bool skips = false;
+                    for (uint32_t x = bs_pop_first(todo); x != 0xFFFFFFFFu && !skips; x = bs_pop_first(todo)) {
+                        bs_set(seen, x); if (bs_get(succ[x], h)) skips = true;
+                        for (uint32_t k = 0; k < 4u; ++k) todo[k] |= succ[x][k] & body[k] & ~seen[k];
+                        todo[b >> 6] &= ~(1ull << (b & 63u));
+                    }
+                    if (skips) continue;
+                }
+                for (uint32_t i = bb[b].first; i < bb[b].first + bb[b].n && left; ++i) {
+                    const Inst& d = inst[i]; if (!is_pure_alu(d) || d.kind == I_CMP || d.vid >= nval || is_b(d.ty)) continue;
+                    if (inv(d)) {
+                        // A single-use multiply or shift may fuse into a later add; moving it alone would change rounding or gain nothing
+                        bool mul = d.kind == I_BINOP && (d.op == 2u || d.op == 7u) && use_cnt[d.vid] == 1u, stay = false;
+                        for (uint32_t j = i + 1u; mul && j < bb[b].first + bb[b].n; ++j) if (inst[j].kind == I_BINOP && inst[j].op < 2u) for (uint32_t k = 0; k < 2u; ++k) if (iop(inst[j], k) == d.vid) stay = true;
+                        if (!stay) move(i);
+                        continue;
+                    }
+                    if (d.kind != I_BINOP || d.op > 1u || left < 3u) continue;
+                    uint32_t m[2], n = 0; bool good = true; // an add whose operands are invariant or such multiplies: take all of them
+                    for (uint32_t k = 0; k < 2u; ++k) {
+                        uint32_t v = iop(d, k); if (outside(v)) continue;
+                        if (v == cv || v >= nval || use_cnt[v] != 1u) { good = false; continue; }
+                        const Inst& q = inst[val[v].lo]; if (q.kind != I_BINOP || (q.op != 2u && q.op != 7u) || q.bb != b || (is_f(q.ty) && !fmul(q)) || !inv(q)) { good = false; continue; }
+                        m[n++] = v;
+                    }
+                    if (!good) continue;
+                    for (uint32_t k = 0; k < n; ++k) move(val[m[k]].lo);
+                    move(i);
+                }
+            }
+        }
+    }
+
     HD_STAGE GpuscStatus lower_agg_phis() {
         for (uint32_t i = 0; i < ninst; ++i) {
             const Inst& ev = inst[i]; if (ev.kind != I_EXTVAL) continue;
@@ -848,7 +946,7 @@ struct IrState {
     }
     // NVIDIA three-operand forms: IADD3, LEA, IMAD and arbitrary LOP3 tables
     HD_FAST bool fuse_nv(const Inst& in, const Inst& fm) const {
-        if (in.op == 0) return fm.op <= 2 || (fm.op == 7 && is_const(iop(fm, 1)));
+        if (in.op == 0) return fm.op <= 2 || (fm.op == 7 && is_const(iop(fm, 1))) || (fm.op == 8 && is_const(iop(fm, 1)) && (cint(iop(fm, 1)) & 31u) && !is_const(iop(in, 0)) && !is_const(iop(in, 1)));
         return in.op >= 10 && in.op <= 12 && fm.op >= 10 && fm.op <= 12;
     }
     // Byte value `v` is provably a multiple of 4
@@ -1074,14 +1172,14 @@ struct IrState {
                 if (inst[i].kind == I_PHI) np += is_64(inst[i].ty) ? 2u : 1u;
                 // Keep final CMP+BRC/SEL pair intact; only schedule pure-ALU runs of length 3..32
                 uint32_t seg_end = i;
-                while (seg_end < e && seg_end - i < 32u && is_pure_alu(inst[seg_end])) seg_end++;
+                while (seg_end < e && seg_end - i < tn.window && is_pure_alu(inst[seg_end])) seg_end++;
                 // Don't detach a trailing CMP from its following BRC/SEL
-                if (seg_end > i && seg_end < e && inst[seg_end - 1u].kind == I_CMP &&
+                if (!tn.free_cmp && seg_end > i && seg_end < e && inst[seg_end - 1u].kind == I_CMP &&
                     (inst[seg_end].kind == I_BRC || inst[seg_end].kind == I_SEL)) seg_end--;
                 uint32_t sn = seg_end - i;
                 if (sn >= 3u && sn <= 32u) {
                     // Per-instruction masks over the segment: operands defined in it, multiplies that will fuse into their only user
-                    uint32_t dep[32], fus = 0, phi_u = 0, done_m = 0, last_b = 0;
+                    uint32_t dep[32], rdm[32], fus = 0, phi_u = 0, done_m = 0, now = 0; int pri[32]; uint8_t rdy[32], ht[32];
                     for (uint32_t c = 0; c < sn; ++c) {
                         const Inst& ci = inst[i + c];
                         if (ci.kind == I_BINOP && ci.op == 2 && is_f(ci.ty) && (ci.fmf & 1u) && ci.vid < nval && dpos[ci.vid] == 0x8001u) fus |= 1u << c;
@@ -1105,20 +1203,28 @@ struct IrState {
                     };
                     uint32_t up_m = 0, up_r[4], nup = 0;
                     for (uint32_t c = 0; c < sn && has_backedge; ++c) if (inst[i + c].vid < nval && upd[inst[i + c].vid] != 0xFFFFu) { if (nup < 4u) up_r[nup] = readers(upd[inst[i + c].vid]); ++nup; up_m |= 1u << c; }
+                    for (uint32_t c = 0; c < sn; ++c) { rdm[c] = 0; rdy[c] = ht[c] = 0; }
+                    for (uint32_t c = sn; c-- > 0;) {
+                        if (!(fus >> c & 1u)) ht[c]++;
+                        for (uint32_t m = dep[c]; m; m &= m - 1u) { uint32_t d = ctz64(m); rdm[d] |= 1u << c; if (ht[c] > ht[d]) ht[d] = ht[c]; }
+                        uint32_t h = (tn.seed * 0x9E3779B9u) ^ ((i + c) * 0x85EBCA6Bu); h = (h ^ (h >> 15)) * 0x2C1B3C6Du; h ^= h >> 16;
+                        pri[c] = int(ht[c]) * tn.w_height + ((phi_u >> c & 1u) ? tn.w_phi : 0) - ((fus >> c & 1u) ? tn.w_fuse : 0) + int(h % (tn.w_noise + 1u));
+                    }
                     for (uint32_t k = 0; k < sn; ++k) {
-                        uint32_t best = 0xFFFFFFFFu; int best_sc = -9;
+                        uint32_t best = 0xFFFFFFFFu; int best_sc = -0x7FFFFFFF;
                         for (uint32_t c = 0, u = 0; c < sn; ++c) {
                             uint32_t bit = 1u << c, ui = u; if (up_m & bit) ++u;
                             if ((done_m & bit) || (dep[c] & ~done_m)) continue;
-                            int sc = ((dep[c] & last_b) ? 0 : 2) + ((phi_u & bit) ? 1 : 0) - ((fus & bit) ? 1 : 0);
+                            int sc = pri[c] - (rdy[c] > now ? int(rdy[c] - now) * tn.w_lat : 0);
+                            if (tn.w_kill) for (uint32_t m = dep[c]; m; m &= m - 1u) if (!(rdm[ctz64(m)] & ~done_m & ~bit)) sc += tn.w_kill;
                             // Overwrite a loop variable only after the remaining reads of its old value
-                            if ((up_m & bit) && ((ui < 4u ? up_r[ui] : readers(upd[inst[i + c].vid])) & ~done_m & ~bit)) sc -= 4;
-                            if (sc > best_sc) { best_sc = sc; best = c; if (sc == 3) break; }
+                            if ((up_m & bit) && ((ui < 4u ? up_r[ui] : readers(upd[inst[i + c].vid])) & ~done_m & ~bit)) sc -= tn.w_upd;
+                            if (sc > best_sc) { best_sc = sc; best = c; }
                         }
                         if (best == 0xFFFFFFFFu) { best = 0; while (done_m >> best & 1u) ++best; }
                         done_m |= 1u << best;
                         order[nseq++] = uint16_t(i + best);
-                        if (!(fus >> best & 1u)) last_b = 1u << best;
+                        if (!(fus >> best & 1u)) { now++; for (uint32_t m = rdm[best]; m; m &= m - 1u) rdy[ctz64(m)] = uint8_t(now + tn.lat); }
                     }
                     i = seg_end;
                 } else {
@@ -1280,6 +1386,11 @@ struct IrState {
             }
         }
 
+        for (uint32_t ri = 0; ri < rpo_n; ++ri) ldep[ri] = 0;
+        for (uint32_t h = 0; h < rpo_n && has_backedge; ++h) {
+            uint32_t l = 0xFFFFFFFFu; for (uint32_t ri = h; ri < rpo_n; ++ri) if (bs_get(succ[rpo[ri]], rpo[h])) l = ri;
+            for (uint32_t ri = h; l != 0xFFFFFFFFu && ri <= l; ++ri) if (ldep[ri] < 4u) ldep[ri]++;
+        }
         nagg = ncb = ncbg = 0; sg_end = cfg.sg_lo; for (uint32_t r = 0; r < lim_r; ++r) rfree[r] = 0;
         if (cfg.sg_hi > cfg.sg_lo) assign_cb_sgprs(cfg, nseq);
         if (cfg.mask_n) assign_masks(cfg, nseq);
@@ -1287,11 +1398,34 @@ struct IrState {
         uint8_t sg_base[MAX_SGRP]; uint16_t sg_end_p[MAX_SGRP];
         for (uint32_t g = 0; g < nsg; ++g) sg_base[g] = 0;
         for (uint32_t p = 0; p < nseq && nsg; ++p) if ((is_dxop(inst[order[p]], dxil::OP_BUF_STORE) || is_dxop(inst[order[p]], dxil::OP_RAW_STORE)) && inst[order[p]].fmf) sg_end_p[inst[order[p]].fmf - 1u] = uint16_t(p);
-        uint32_t hi = first_r, last_par = 1u;
+        // Values read by one instruction (fused parts included), innermost loops first
+        bool banks = !cfg.amd && (tn.nv & 1u); uint32_t want = 2u;
+        if (banks) {
+            for (uint32_t i = 0; i < nval; ++i) tmp.ra.mate[i][0] = tmp.ra.mate[i][1] = 0xFFFFu;
+            for (uint32_t d = 5; d-- > 0;) for (uint32_t ri = 0; ri < rpo_n; ++ri) if (ldep[ri] == d) for (uint32_t p = bs[ri]; p <= be[ri]; ++p) {
+                const Inst& in = inst[order[p]]; if (is_skipped(order[p]) || in.kind < I_BINOP || (!is_pure_alu(in) && in.kind != I_BINOP)) continue;
+                uint32_t o[4], n = 0;
+                auto put = [&](uint32_t v) { if (v >= nval || is_const(v) || n >= 4u) return; for (uint32_t k = 0; k < n; ++k) if (o[k] == v) return; o[n++] = v; };
+                for_each_op(in, [&](uint32_t v) { if (v < nval && val[v].kind == V_INST && is_skipped(val[v].lo)) for_each_op(inst[val[v].lo], put); else put(v); });
+                for (uint32_t a = 0; a < n; ++a) for (uint32_t b = 0; b < n; ++b) if (a != b) { uint16_t* m = tmp.ra.mate[o[a]]; if (m[0] == o[b] || m[1] == o[b]) continue; if (m[0] == 0xFFFFu) m[0] = uint16_t(o[b]); else if (m[1] == 0xFFFFu) m[1] = uint16_t(o[b]); }
+            }
+        }
+        // Register parity that avoids the partners already placed; 2 = no preference
+        auto parity = [&](uint32_t v) -> uint32_t {
+            for (uint32_t k = 0; k < 2u && banks; ++k) { uint32_t m = tmp.ra.mate[v][k]; if (m < nval && val[m].reg) return (val[m].reg & 1u) ^ 1u; }
+            return 2u;
+        };
+        uint32_t hi = first_r, last_par = 1u, rot = first_r;
         auto grab = [&](uint32_t cur, uint32_t end_u) -> uint8_t {
             if (end_u < cur) end_u = cur;
             // Alternate even/odd destinations so neighbouring instructions can dual-issue (VOPD)
-            if (cfg.amd) for (uint32_t r = first_r; r < lim_r && r <= hi; ++r)
+            if (want < 2u) for (uint32_t r = first_r + ((first_r ^ want) & 1u); r < lim_r && r <= hi + 1u; r += 2u)
+                if (rfree[r] <= cur) { rfree[r] = uint16_t(end_u + 1u); if (r + 1u > hi) hi = r + 1u; return uint8_t(r); }
+            if (tn.ra == 2u) for (uint32_t k = 0, r = rot; k < hi - first_r; ++k) {
+                if (++r >= hi) r = first_r;
+                if (rfree[r] <= cur) { rfree[r] = uint16_t(end_u + 1u); rot = r; return uint8_t(r); }
+            }
+            if (cfg.amd && !tn.ra) for (uint32_t r = first_r; r < lim_r && r <= hi; ++r)
                 if ((r & 1u) != last_par && rfree[r] <= cur) { rfree[r] = uint16_t(end_u + 1u); if (r + 1u > hi) hi = r + 1u; last_par = r & 1u; return uint8_t(r); }
             for (uint32_t r = first_r; r < lim_r; ++r)
                 if (rfree[r] <= cur) { rfree[r] = uint16_t(end_u + 1u); if (r + 1u > hi) hi = r + 1u; return uint8_t(r); }
@@ -1482,10 +1616,11 @@ struct IrState {
             } else {
                 // Share one register between a phi and its inputs where their lifetimes allow, so no copy is needed
                 uint32_t x = tmp.ra.phi_of[in.vid]; uint8_t r = tmp.ra.hint[in.vid];
+                want = parity(in.vid);
                 if (!r || rfree[r] > p) r = x < nval ? tmp.ra.hint[x] : uint8_t(0);
                 if (r && rfree[r] <= p) { rfree[r] = uint16_t((last_use[in.vid] > p ? last_use[in.vid] : p) + 1u); last_par = r & 1u; }
                 else if (!(r = grab(p, last_use[in.vid]))) return false;
-                val[in.vid].reg = r;
+                want = 2u; val[in.vid].reg = r;
                 for (uint32_t d = 0; d < 4u && x < nval && !tmp.ra.hint[x]; ++d) { tmp.ra.hint[x] = r; x = tmp.ra.phi_of[x]; }
             }
         }

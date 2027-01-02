@@ -35,6 +35,23 @@ typedef struct {
     uint32_t succeeded, failed, block_size, active_workers, output_bytes_total;
 } GpuscBatchStats;
 
+// Heuristic weights of the code generator. They only trade speed: results are bit-identical under every setting.
+typedef struct {
+    uint8_t  lat, w_lat;     // scheduler: assumed result latency in issue slots, penalty per slot an operand is still missing
+    uint8_t  w_height;       // favour the longest remaining dependency chain
+    uint8_t  w_kill;         // favour instructions ending live ranges
+    uint8_t  w_phi, w_fuse, w_upd; // favour readers of loop variables, delay fused multiplies, delay overwriting a loop variable
+    uint8_t  w_noise;        // random priority 0..w_noise drawn from `seed`
+    uint8_t  window;         // longest run scheduled at once, 3..32
+    uint8_t  free_cmp;       // 1: a branch or select condition may move away from its user
+    uint8_t  ra;             // register choice: 0 = lowest free (AMD: alternating parity), 1 = lowest free, 2 = rotating
+    uint8_t  nv;             // NVIDIA, sum of: 1 = operands read together go to different register banks, 2 = mark operands reused by the
+                             // next instruction, 4 = spread adds, moves and shifts over the integer and multiply pipes
+    uint8_t  licm;           // most loop-invariant values to compute ahead of their loop
+    uint8_t  lits;           // NVIDIA: most literals used inside loops to keep in registers, 0..16
+    uint16_t seed;
+} GpuscTune;
+
 typedef struct GpuscContext GpuscContext;
 
 GpuscContext* gpusc_create(GpuscBackendKind backend, const char* kernel_path);
@@ -50,6 +67,19 @@ GpuscStatus gpusc_compile_batch(
     const GpuscShaderJob* jobs, uint32_t num_jobs,
     uint8_t* packed_out, size_t packed_out_cap_bytes,
     GpuscShaderResult* results_out, GpuscBatchStats* stats_out);
+
+// Compile every shader under each of `num_tunes` settings in parallel, keep the one with the lowest estimated run time (ties: lowest index).
+// Optional outputs: chosen_out[num_jobs] = index kept, costs_out[num_jobs * num_tunes] = estimates (0xFFFFFFFF = failed).
+GpuscStatus gpusc_compile_search(
+    GpuscContext* ctx, GpuscTargetKind target,
+    const uint8_t* packed_dxil, size_t packed_dxil_bytes,
+    const GpuscShaderJob* jobs, uint32_t num_jobs,
+    const GpuscTune* tunes, uint32_t num_tunes,
+    uint8_t* packed_out, size_t packed_out_cap_bytes,
+    GpuscShaderResult* results_out, uint32_t* chosen_out, uint32_t* costs_out, GpuscBatchStats* stats_out);
+
+// Setting `index` of the built-in search list; 0 is the default gpusc_compile_batch uses.
+GpuscTune gpusc_tune(GpuscTargetKind target, uint32_t index);
 
 size_t gpusc_wrap_hsaco(GpuscTargetKind target, const uint8_t* code, size_t code_bytes, uint32_t num_vgprs, uint32_t lds_bytes, uint8_t* out_elf, size_t out_cap);
 size_t gpusc_hsaco_size(void);

@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-基于 GPU 的批量 DXIL 到原生指令集（ISA）着色器编译器（约 4,820 行代码，Apache-2.0 协议，宿主程序零外部依赖）。可在 AMD（ROCm HIP）或 NVIDIA（CUDA）GPU 上并行将数千个 DirectX DXIL 计算着色器直接编译为**原生硬件二进制机器码**——支持 **AMD RDNA2/3/4 (`gfx1030`/`gfx1100`/`gfx1200`)** 与 **NVIDIA Turing/Ampere/Ada SASS (`sm_75`/`sm_80`/`sm_86`/`sm_89`)**，不经过 SPIR-V、不经过 PTX、无需驱动 JIT。
+基于 GPU 的批量 DXIL 到原生指令集（ISA）着色器编译器（约 5,160 行代码，Apache-2.0 协议，宿主程序零外部依赖）。可在 AMD（ROCm HIP）或 NVIDIA（CUDA）GPU 上并行将数千个 DirectX DXIL 计算着色器直接编译为**原生硬件二进制机器码**——支持 **AMD RDNA2/3/4 (`gfx1030`/`gfx1100`/`gfx1200`)** 与 **NVIDIA Turing/Ampere/Ada SASS (`sm_75`/`sm_80`/`sm_86`/`sm_89`)**，不经过 SPIR-V、不经过 PTX、无需驱动 JIT。
 
 ![端到端性能基准测试](docs/benchmark.svg)
 
@@ -36,6 +36,9 @@ make AMD_ARCH=gfx1100 CUDA_ARCH=sm_89
 ./build/gpusc --backend hip  --target rdna3 --repeat 512 shaders/compiled/dxil
 ./build/gpusc --backend cuda --target sm89  --repeat 512 shaders/compiled/dxil
 ./build/gpusc --backend cpu  --target sm75  shaders/compiled/dxil
+
+# 并行尝试 N 组代码生成参数，保留预计运行最快的结果
+./build/gpusc --target rdna3 --search 32 shaders/compiled/dxil -o out_rdna3/
 ```
 
 ### 测试与基准测试
