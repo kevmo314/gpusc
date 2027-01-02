@@ -1210,23 +1210,26 @@ struct IrState {
         for (uint32_t i = 0; i < nbb; ++i) np[i] = 0;
         for (uint32_t i = 0; i < rpo_n; ++i) {
             for (uint32_t q = lh[rpo[i]]; q != 0xFFFFu; q = par[q]) left[q]++;
-            for (uint32_t j = 0; j < rpo_n; ++j) if (bs_get(succ[rpo[i]], rpo[j]) && j > i) np[rpo[j]]++;
+            uint64_t sm[4]; for (uint32_t w = 0; w < 4; ++w) sm[w] = succ[rpo[i]][w];
+            for (uint32_t b = bs_pop_first(sm); b != 0xFFFFFFFFu; b = bs_pop_first(sm)) if (ps[b] > i) np[b]++;
         }
         uint16_t fp[MAX_BBS]; for (uint32_t i = 0; i < nbb; ++i) fp[i] = np[i];
-        uint64_t done[4] = {}; uint32_t cur = 0xFFFFu, last = 0xFFFFu;
+        uint64_t ready[4] = {}; uint32_t cur = 0xFFFFu, last = 0xFFFFu;
+        for (uint32_t i = 0; i < rpo_n; ++i) if (!np[rpo[i]]) bs_set(ready, rpo[i]); // every forward predecessor is placed
         for (uint32_t n = 0; n < rpo_n; ++n) {
             uint32_t best = 0xFFFFu, bs_ = 0;
             while (cur != 0xFFFFu && !left[cur]) cur = par[cur];
-            for (uint32_t b = 0; b < nbb; ++b) {
-                if (ps[b] == 0xFFFFu || bs_get(done, b) || np[b]) continue;
+            uint64_t sm[4]; for (uint32_t w = 0; w < 4; ++w) sm[w] = ready[w];
+            for (uint32_t b = bs_pop_first(sm); b != 0xFFFFFFFFu; b = bs_pop_first(sm)) {
                 bool in_l = cur == 0xFFFFu; for (uint32_t q = lh[b]; q != 0xFFFFu && !in_l; q = par[q]) in_l = q == cur;
                 uint32_t sc = 1u + (in_l ? 8u : 0u) + ((last != 0xFFFFu && bs_get(succ[last], b)) ? (fp[b] == 1u ? 3u : 2u) : 0u);
                 if (sc > bs_) { bs_ = sc; best = b; }
             }
             if (best == 0xFFFFu || (!n && best != rpo[0])) return;
-            bs_set(done, best); ord[n] = uint16_t(best); last = best; if (lh[best] != 0xFFFFu) cur = lh[best];
+            ready[best >> 6] &= ~(1ull << (best & 63u)); ord[n] = uint16_t(best); last = best; if (lh[best] != 0xFFFFu) cur = lh[best];
             for (uint32_t q = lh[best]; q != 0xFFFFu; q = par[q]) left[q]--;
-            for (uint32_t j = 0; j < nbb; ++j) if (ps[j] != 0xFFFFu && ps[j] > ps[best] && bs_get(succ[best], j)) np[j]--;
+            for (uint32_t w = 0; w < 4; ++w) sm[w] = succ[best][w];
+            for (uint32_t j = bs_pop_first(sm); j != 0xFFFFFFFFu; j = bs_pop_first(sm)) if (ps[j] > ps[best] && !--np[j]) bs_set(ready, j);
         }
         for (uint32_t i = 0; i < rpo_n; ++i) rpo[i] = ord[i];
     }
@@ -1557,36 +1560,43 @@ struct IrState {
                         for (uint32_t nx = bs_pop_first(sm); nx != 0xFFFFFFFFu; nx = bs_pop_first(sm))
                             if (rp[nx] <= bi && !(bi == pr && nx == b)) conflict = true; // nested loop inside [ri..pr]
                     }
-                    // Scan ALL instructions in function for conflicting uses of phi.vid
-                    for (uint32_t q = 0; q < nseq && !conflict; ++q) {
-                        uint32_t qi_idx = order[q]; const Inst& qi = inst[qi_idx];
-                        if (is_skipped(qi_idx)) continue;
-                        if (qi.kind == I_PHI) {
-                            if (qi_idx == i) continue;
-                            for (uint32_t m = 0; m < qi.n; ++m)
-                                if (phi_v(qi, m) == phi.vid) {
-                                    uint16_t mpr = rp[phi_bb(qi, m)];
+                    // Conflicting uses of phi.vid: every PHI, and the instructions from sv_def to its last use
+                    for (uint32_t r2 = 0; r2 < rpo_n && !conflict; ++r2)
+                        for (uint32_t q = bb[rpo[r2]].first, qe = q + bb[rpo[r2]].n; q < qe && inst[q].kind == I_PHI; ++q) {
+                            if (q == i || is_skipped(q)) continue;
+                            for (uint32_t m = 0; m < inst[q].n; ++m)
+                                if (phi_v(inst[q], m) == phi.vid) {
+                                    uint16_t mpr = rp[phi_bb(inst[q], m)];
                                     if (mpr != 0xFFFFu && mpr >= rp[svi.bb]) conflict = true;
                                 }
-                        } else if (q > sv_def) {
-                            if (reads_fused(qi, phi.vid)) conflict = true;
                         }
-                    }
+                    for (uint32_t q = sv_def + 1u; q < nseq && q <= last_use[phi.vid] && !conflict; ++q)
+                        if (inst[order[q]].kind != I_PHI && !is_skipped(order[q]) && reads_fused(inst[order[q]], phi.vid)) conflict = true;
                     for (uint32_t c = 0; c < ncoal; ++c) if (coal_to[c] == phi.vid || coal_src[c] == sv) conflict = true;
                     if (!conflict) { coal_src[ncoal] = sv; coal_to[ncoal] = phi.vid; ncoal++; }
                 }
             }
         }
+        // Values live into a loop stay live to its end. One pass over the values per batch of back edges: each value is loaded once
         for (bool ch = has_backedge; ch;) {
-            ch = false;
+            uint16_t eh[64], et[64]; uint32_t ne = 0, hi = 0; bool split = false; ch = false;
+            auto extend = [&]() {
+                for (uint32_t v = 0; v < nval; ++v) {
+                    uint32_t dp = dpos[v], lu = last_use[v], l0 = lu; if (dp >= hi || lu <= dp) continue;
+                    for (bool more = true; more;) { more = false; for (uint32_t k = 0; k < ne; ++k) if (dp < eh[k] && lu >= eh[k] && lu < et[k]) { lu = et[k]; more = true; } }
+                    if (lu != l0) { last_use[v] = uint16_t(lu); ch = true; }
+                }
+                ne = hi = 0;
+            };
             for (uint32_t ri = 0; ri < rpo_n; ++ri) {
                 uint64_t sm[4] = {succ[rpo[ri]][0], succ[rpo[ri]][1], succ[rpo[ri]][2], succ[rpo[ri]][3]};
                 for (uint32_t nx = bs_pop_first(sm); nx != 0xFFFFFFFFu; nx = bs_pop_first(sm)) {
                     uint32_t h = rp[nx]; if (h > ri) continue;
-                    for (uint32_t v = 0; v < nval; ++v)
-                        if (dpos[v] < bs[h] && last_use[v] >= bs[h] && last_use[v] < be[ri]) { last_use[v] = be[ri]; ch = true; }
+                    if (ne == 64u) { extend(); split = true; } // the batches may affect each other: go round again
+                    eh[ne] = bs[h]; et[ne++] = be[ri]; if (bs[h] > hi) hi = bs[h];
                 }
             }
+            extend(); ch = ch && split;
         }
 
         for (uint32_t ri = 0; ri < rpo_n; ++ri) ldep[ri] = 0;
@@ -1655,7 +1665,7 @@ struct IrState {
             uint32_t ai = nagg++; mem_zero(&agg[ai], sizeof(Agg)); agg[ai].vid = vid;
             uint16_t ce[5] = {}; uint32_t fv[5] = {0xFFFFu, 0xFFFFu, 0xFFFFu, 0xFFFFu, 0xFFFFu};
             bool c64[5] = {};
-            for (uint32_t q = p + 1; q < nseq; ++q) {
+            for (uint32_t q = p + 1; q < nseq && q <= last_use[vid]; ++q) {
                 const Inst& ej = inst[order[q]];
                 if (ej.kind == I_EXTVAL && iop(ej, 0) == vid && iop(ej, 1) < 5u && ej.vid < nval && !val[ej.vid].sreg) {
                     uint32_t c = iop(ej, 1); if (fv[c] == 0xFFFFu) { fv[c] = ej.vid; c64[c] = is_64(ej.ty); }

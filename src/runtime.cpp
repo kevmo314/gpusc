@@ -1,6 +1,7 @@
 #include <gpusc.h>
 #include "pipeline.hpp"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -35,7 +36,8 @@ struct GpuscContext {
     void *lib = nullptr, *mod = nullptr, *fn = nullptr, *cu_ctx = nullptr;
     int cu_dev = 0;
     uint32_t block_sz = 64, max_workers = 8192;
-    GpuBuf  b_sc, b_in, b_job, b_out, b_cur, b_res, b_tun, b_cost;
+    uint32_t wave = 32, max_waves = 3072; // lanes per wave / warp; how many of them the GPU keeps resident
+    GpuBuf  b_sc, b_in, b_job, b_out, b_cur, b_res, b_tun, b_cost, b_ord;
     HostBuf h_in, h_job, h_out, h_res, h_cost;
     std::vector<void*> user_pinned;
 
@@ -130,7 +132,7 @@ static bool init_hip(GpuscContext* c, const char* kpath) {
 
     int cnt = 0; if (c->hipInit(0) != 0 || c->hipGetDeviceCount(&cnt) != 0 || cnt <= 0) return false;
     char nm[256] = {}; c->dname = (c->hipDeviceGetName(nm, sizeof(nm), 0) == 0) ? nm : "AMD ROCm GPU";
-    c->bname = "AMD ROCm HIP"; c->kind = GPUSC_BACKEND_HIP; c->block_sz = 64; c->max_workers = 8192;
+    c->bname = "AMD ROCm HIP"; c->kind = GPUSC_BACKEND_HIP; c->block_sz = 64; c->max_workers = 8192; // 3072 waves: 96 CUs x 2 SIMDs x 16; more than fit just queue
     size_t fr = 0, tot = 0;
     if (c->hipMemGetInfo && c->hipMemGetInfo(&fr, &tot) == 0 && tot) {
         size_t cap = std::max<size_t>((tot / 8) / sizeof(gpusc::Scratch), 64);
@@ -173,7 +175,8 @@ static bool init_cuda(GpuscContext* c, const char* kpath) {
     uint32_t mw = std::min<uint32_t>(std::max<uint32_t>(sms * warp * 2u, 512u), 8192u);
     size_t vm = 0;
     if (c->cuDeviceTotalMem && c->cuDeviceTotalMem(&vm, c->cu_dev) == 0 && vm) mw = std::min<uint32_t>(mw, uint32_t(std::max<size_t>((vm / 8) / sizeof(gpusc::Scratch), warp)));
-    c->block_sz = warp; c->max_workers = std::max<uint32_t>((mw / warp) * warp, warp);
+    c->block_sz = c->wave = warp; c->max_waves = sms * 8u; // the kernel needs so many registers that about 8 warps fit in an SM
+    c->max_workers = std::max<uint32_t>((mw / warp) * warp, warp);
     c->bname = "NVIDIA CUDA"; c->kind = GPUSC_BACKEND_CUDA;
     if (c->cuDevicePrimaryCtxRetain(&c->cu_ctx, c->cu_dev) != 0 || c->cuCtxSetCurrent(c->cu_ctx) != 0) return false;
     const char* cands[3]; int nc = 0; if (kpath && kpath[0]) cands[nc++] = kpath;
@@ -188,19 +191,19 @@ static void init_cpu(GpuscContext* c) {
 
 static void cleanup_gpu(GpuscContext* c) {
     if (c->kind == GPUSC_BACKEND_HIP && c->lib) {
-        for (GpuBuf* b : {&c->b_sc, &c->b_in, &c->b_job, &c->b_out, &c->b_cur, &c->b_res, &c->b_tun, &c->b_cost}) if (b->ptr) c->hipFree(reinterpret_cast<void*>(b->ptr));
+        for (GpuBuf* b : {&c->b_sc, &c->b_in, &c->b_job, &c->b_out, &c->b_cur, &c->b_res, &c->b_tun, &c->b_cost, &c->b_ord}) if (b->ptr) c->hipFree(reinterpret_cast<void*>(b->ptr));
         if (c->hipHostFree) for (HostBuf* h : {&c->h_in, &c->h_job, &c->h_out, &c->h_res, &c->h_cost}) if (h->ptr) c->hipHostFree(h->ptr);
         if (c->mod) c->mod_unload(c->mod);
     } else if (c->kind == GPUSC_BACKEND_CUDA && c->cu_ctx) {
         c->cuCtxSetCurrent(c->cu_ctx);
-        for (GpuBuf* b : {&c->b_sc, &c->b_in, &c->b_job, &c->b_out, &c->b_cur, &c->b_res, &c->b_tun, &c->b_cost}) if (b->ptr) c->cuMemFree(b->ptr);
+        for (GpuBuf* b : {&c->b_sc, &c->b_in, &c->b_job, &c->b_out, &c->b_cur, &c->b_res, &c->b_tun, &c->b_cost, &c->b_ord}) if (b->ptr) c->cuMemFree(b->ptr);
         if (c->cuMemFreeHost) for (HostBuf* h : {&c->h_in, &c->h_job, &c->h_out, &c->h_res, &c->h_cost}) if (h->ptr) c->cuMemFreeHost(h->ptr);
         if (c->mod) c->mod_unload(c->mod);
         c->cuDevicePrimaryCtxRelease(c->cu_dev);
     }
     if (c->lib) dlclose(c->lib);
     c->lib = c->mod = c->fn = c->cu_ctx = nullptr;
-    c->b_sc = c->b_in = c->b_job = c->b_out = c->b_cur = c->b_res = c->b_tun = c->b_cost = {};
+    c->b_sc = c->b_in = c->b_job = c->b_out = c->b_cur = c->b_res = c->b_tun = c->b_cost = c->b_ord = {};
     c->h_in = c->h_job = c->h_out = c->h_res = c->h_cost = {};
 }
 
@@ -301,16 +304,32 @@ GpuscStatus gpusc_compile_search(
         if (c->kind == GPUSC_BACKEND_CUDA && c->cuCtxSetCurrent(c->cu_ctx) != 0) return GPUSC_ERR_GPU_RUNTIME;
         size_t sc_b = size_t(workers) * sizeof(gpusc::Scratch), jb_b = size_t(njobs) * sizeof(GpuscShaderJob), rs_b = size_t(njobs) * sizeof(GpuscShaderResult), tn_b = size_t(ntunes) * sizeof(GpuscTune);
         if (!ensure_dev(c, c->b_sc, sc_b) || !ensure_dev(c, c->b_in, in_bytes) || !ensure_dev(c, c->b_job, jb_b) ||
-            !ensure_dev(c, c->b_out, out_cap_bytes) || !ensure_dev(c, c->b_cur, 16) || !ensure_dev(c, c->b_res, rs_b) ||
-            !ensure_dev(c, c->b_tun, tn_b) || !ensure_dev(c, c->b_cost, rank ? ncost * 4u : 4u)) return GPUSC_ERR_GPU_RUNTIME;
-        uint64_t zero = 0;
-        if (!stage_h2d(c, c->b_in.ptr, c->h_in, in_buf, in_bytes) || !stage_h2d(c, c->b_job.ptr, c->h_job, jobs, jb_b) || !copy_h2d(c, c->b_cur.ptr, &zero, 8) || !copy_h2d(c, c->b_tun.ptr, tunes, tn_b)) return GPUSC_ERR_GPU_RUNTIME;
+            !ensure_dev(c, c->b_out, out_cap_bytes) || !ensure_dev(c, c->b_cur, 24) || !ensure_dev(c, c->b_res, rs_b) ||
+            !ensure_dev(c, c->b_tun, tn_b) || !ensure_dev(c, c->b_cost, rank ? ncost * 4u : 4u) || !ensure_dev(c, c->b_ord, size_t(njobs) * 4u)) return GPUSC_ERR_GPU_RUNTIME;
+        uint64_t zero[3] = {}; // output bytes used, work handed out in pass 0 and 1
+        // Largest first: a big shader started last would leave the GPU waiting for it. Copies of a shader go side by side, told
+        // apart by a few words (mostly the container's digest); a mix-up only costs time.
+        struct Key { uint64_t h; uint32_t size, job; };
+        std::vector<Key> keys(njobs); std::vector<uint32_t> order(njobs); uint32_t uniq = 1;
+        for (uint32_t i = 0; i < njobs; ++i) {
+            uint64_t h = 0; uint32_t n = jobs[i].input_size;
+            if (n >= 32u) for (uint32_t o : {4u, 12u, n / 2u, n - 8u}) { uint64_t x; std::memcpy(&x, in_buf + jobs[i].input_offset + o, 8); h = (h ^ x) * 0x9E3779B97F4A7C15ull; h ^= h >> 29; }
+            keys[i] = {h, n, i};
+        }
+        std::sort(keys.begin(), keys.end(), [](const Key& a, const Key& b) { return a.size != b.size ? a.size > b.size : (a.h != b.h ? a.h < b.h : a.job < b.job); });
+        for (uint32_t i = 0; i < njobs; ++i) { order[i] = keys[i].job; if (i && (keys[i].h != keys[i - 1u].h || keys[i].size != keys[i - 1u].size)) ++uniq; }
+        if (!stage_h2d(c, c->b_in.ptr, c->h_in, in_buf, in_bytes) || !stage_h2d(c, c->b_job.ptr, c->h_job, jobs, jb_b) || !copy_h2d(c, c->b_cur.ptr, zero, 24) || !copy_h2d(c, c->b_ord.ptr, order.data(), size_t(njobs) * 4u) || !copy_h2d(c, c->b_tun.ptr, tunes, tn_b)) return GPUSC_ERR_GPU_RUNTIME;
         auto t1 = Clock::now();
-        void* args[] = {&c->b_in.ptr, &c->b_job.ptr, &njobs, &tgt, &c->b_out.ptr, &ocap32, &c->b_cur.ptr, &c->b_res.ptr, &c->b_sc.ptr, &workers, &c->b_tun.ptr, &ntunes, &c->b_cost.ptr, nullptr};
+        void* args[] = {&c->b_in.ptr, &c->b_job.ptr, &njobs, &tgt, &c->b_out.ptr, &ocap32, &c->b_cur.ptr, &c->b_res.ptr, &c->b_sc.ptr, &workers, &c->b_tun.ptr, &ntunes, &c->b_cost.ptr, nullptr, &c->b_ord.ptr, nullptr};
         int err = 0;
         for (uint32_t pass = rank ? 0u : 1u; pass < 2u && !err; ++pass) {
-            args[13] = &pass;
-            err = c->launch(c->fn, (workers + c->block_sz - 1u) / c->block_sz, 1, 1, c->block_sz, 1, 1, 0, nullptr, args, nullptr) || c->sync();
+            // One active lane per wave is fastest per shader; more pay off once every wave has several shaders to get through, or
+            // when neighbours work on the same shader (copies, or different tunes in pass 0) and so do run together
+            size_t n = pass ? njobs : ncost;
+            uint32_t lanes = uint32_t(std::min<size_t>(std::max<size_t>(n / (size_t(c->max_waves) * 4u) + 1u, n / uniq), 8u)), spread = 1;
+            while (spread * lanes < c->wave) spread *= 2u;
+            args[13] = &pass; args[15] = &spread;
+            err = c->launch(c->fn, (workers * spread + c->block_sz - 1u) / c->block_sz, 1, 1, c->block_sz, 1, 1, 0, nullptr, args, nullptr) || c->sync();
         }
         auto t2 = Clock::now();
         if (err != 0 || !stage_d2h(c, res_out, c->h_res, c->b_res.ptr, rs_b)) return GPUSC_ERR_GPU_RUNTIME;

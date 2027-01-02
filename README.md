@@ -58,7 +58,9 @@ Execution speed of `gpusc`-emitted native machine code relative to AMD LLVM `-O3
 
 ![Emitted ISA Performance (higher is better)](docs/efficiency.svg)
 
-On 96 generated compute-bound shaders (arithmetic in a loop, little memory traffic), geometric mean speed relative to the same vendor compilers is 104% on the RX 7900 XTX, and 101% on both the RTX 4090 and the RTX 2070 SUPER. Individual shaders range from about 0.83x to 1.4x. Small counted loops are unrolled up to 4x by default (`unroll` in `GpuscTune`), which makes their code larger and takes about twice as long to compile; `--search` also tries 8x.
+On 96 generated compute-bound shaders (arithmetic in a loop, little memory traffic), geometric mean speed relative to the same vendor compilers is 104% on the RX 7900 XTX, and 101% on both the RTX 4090 and the RTX 2070 SUPER. Individual shaders range from about 0.83x to 1.4x. Small counted loops are unrolled up to 4x by default (`unroll` in `GpuscTune`), which makes their code larger and slower to compile; `--search` also tries 8x.
+
+Unrelated shaders sharing a wave or warp mostly run one after the other, so the compiler gives each shader a wave of its own while there is room, starts the largest first, and lets every worker fetch its next shader as soon as it is free. Only copies of a shader, `--search` settings of one shader, and very large batches put more lanes of a wave to work.
 
 ## Test Suite Compliance
 
