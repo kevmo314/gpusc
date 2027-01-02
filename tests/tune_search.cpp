@@ -57,12 +57,12 @@ int main(int argc, char** argv) {
     if (!g || tr.jobs.empty() || te.jobs.empty()) { std::fprintf(stderr, "No GPU backend or no shaders\n"); return 1; }
     std::mt19937 rng(7); auto R = [&](uint32_t n) { return uint32_t(rng() % n); }; bool nv = tgt >= GPUSC_TARGET_SM75;
     auto mutate = [&](GpuscTune& t) {
-        switch (R(nv ? 13u : 12u)) {
+        switch (R(nv ? 14u : 13u)) {
             case 0: t.lat = uint8_t(R(9)); break;       case 1: t.w_lat = uint8_t(R(9)); break;   case 2: t.w_height = uint8_t(R(9)); break;
             case 3: t.w_kill = uint8_t(R(9)); break;    case 4: t.w_phi = uint8_t(R(9)); break;   case 5: t.w_fuse = uint8_t(R(9)); break;
             case 6: t.w_upd = uint8_t(R(13)); break;    case 7: t.w_noise = uint8_t(R(2) ? 0 : 1 + R(6)); t.seed = uint16_t(rng()); break;
             case 8: t.window = uint8_t(R(3) ? 32 : 8 + R(25)); break; case 9: t.free_cmp = uint8_t(R(2)); break; case 10: t.ra = uint8_t(R(3)); break;
-            case 11: t.licm = uint8_t(R(4) * 8u); break; case 12: t.lits = uint8_t(R(9) * 2u); break;
+            case 11: t.licm = uint8_t(R(4) * 8u); break; case 12: t.unroll = uint8_t(1u << R(4)); break; case 13: t.lits = uint8_t(R(9) * 2u); break;
         }
     };
     std::vector<Cand> pool; std::set<std::string> seen; auto wall = std::chrono::steady_clock::now();
@@ -90,7 +90,7 @@ int main(int argc, char** argv) {
         for (size_t k = 0; k < v.size(); ++k) {
             double sa = 0, sb = 0; for (size_t i = 0; i < a.size(); ++i) { a[i] = std::min(a[i], v[k]->rel[i]); sa += std::log(a[i]); } for (size_t i = 0; i < b.size(); ++i) { b[i] = std::min(b[i], h[k].rel[i]); sb += std::log(b[i]); }
             const GpuscTune& x = t[k];
-            std::printf("%s %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u # train %.4f held-out %.4f | best so far %.4f %.4f\n", tag, x.lat, x.w_lat, x.w_height, x.w_kill, x.w_phi, x.w_fuse, x.w_upd, x.w_noise, x.window, x.free_cmp, x.ra, x.seed, x.nv, x.licm, x.lits,
+            std::printf("%s %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u # train %.4f held-out %.4f | best so far %.4f %.4f\n", tag, x.lat, x.w_lat, x.w_height, x.w_kill, x.w_phi, x.w_fuse, x.w_upd, x.w_noise, x.window, x.free_cmp, x.ra, x.seed, x.nv, x.licm, x.lits, x.unroll,
                         v[k]->score, h[k].score, std::exp(sa / double(a.size())), std::exp(sb / double(b.size())));
         }
     };

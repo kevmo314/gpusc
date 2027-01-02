@@ -49,6 +49,7 @@ typedef struct {
                              // next instruction, 4 = spread adds, moves and shifts over the integer and multiply pipes
     uint8_t  licm;           // most loop-invariant values to compute ahead of their loop
     uint8_t  lits;           // NVIDIA: most literals used inside loops to keep in registers, 0..16
+    uint8_t  unroll;         // most copies of a small counted loop's body per pass: 0/1 = off, 2, 4, 8
     uint16_t seed;
 } GpuscTune;
 

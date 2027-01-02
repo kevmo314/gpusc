@@ -241,8 +241,9 @@ void gpusc_free_pinned(GpuscContext* c, void* ptr) {
 
 GpuscTune gpusc_tune(GpuscTargetKind target, uint32_t index) {
     // Found by tests/tune_search.cpp and confirmed by timing the finalists
-    GpuscTune t = target <= GPUSC_TARGET_RDNA4 ? GpuscTune{7, 2, 3, 0, 2, 1, 6, 0, 32, 1, 0, 0, 24, 0, 0} : GpuscTune{1, 2, 0, 0, 1, 1, 4, 0, 32, 0, 0, 7, 24, 8, 0};
-    if (index) { t.w_noise = 2; t.seed = uint16_t(index); }
+    GpuscTune t = target <= GPUSC_TARGET_RDNA4 ? GpuscTune{7, 2, 3, 0, 2, 1, 6, 0, 32, 1, 0, 0, 24, 0, 4, 0} : GpuscTune{8, 8, 2, 0, 1, 0, 4, 0, 32, 0, 0, 7, 24, 8, 4, 0};
+    if (index & 1u) t.unroll = 8;
+    if (index > 1u) { t.w_noise = 2; t.seed = uint16_t(index); }
     return t;
 }
 
@@ -265,7 +266,7 @@ GpuscStatus gpusc_compile_search(
         return GPUSC_ERR_INVALID_ARG;
     if (!tunes || !ntunes) return GPUSC_ERR_INVALID_ARG;
     for (uint32_t i = 0; i < ntunes; ++i)
-        if (tunes[i].window < 3u || tunes[i].window > 32u || tunes[i].lat > 31u || tunes[i].ra > 2u || tunes[i].nv > 7u || tunes[i].lits > 16u) return GPUSC_ERR_INVALID_ARG;
+        if (tunes[i].window < 3u || tunes[i].window > 32u || tunes[i].lat > 31u || tunes[i].ra > 2u || tunes[i].nv > 7u || tunes[i].lits > 16u || tunes[i].unroll > 8u || (tunes[i].unroll & (tunes[i].unroll - 1u))) return GPUSC_ERR_INVALID_ARG;
     for (uint32_t i = 0; i < njobs; ++i)
         if (jobs[i].input_offset > in_bytes || jobs[i].input_size > in_bytes - jobs[i].input_offset) return GPUSC_ERR_INVALID_ARG;
     if (!njobs) { if (stats) *stats = {}; return GPUSC_OK; }

@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-基于 GPU 的批量 DXIL 到原生指令集（ISA）着色器编译器（约 5,160 行代码，Apache-2.0 协议，宿主程序零外部依赖）。可在 AMD（ROCm HIP）或 NVIDIA（CUDA）GPU 上并行将数千个 DirectX DXIL 计算着色器直接编译为**原生硬件二进制机器码**——支持 **AMD RDNA2/3/4 (`gfx1030`/`gfx1100`/`gfx1200`)** 与 **NVIDIA Turing/Ampere/Ada SASS (`sm_75`/`sm_80`/`sm_86`/`sm_89`)**，不经过 SPIR-V、不经过 PTX、无需驱动 JIT。
+基于 GPU 的批量 DXIL 到原生指令集（ISA）着色器编译器（约 5,430 行代码，Apache-2.0 协议，宿主程序零外部依赖）。可在 AMD（ROCm HIP）或 NVIDIA（CUDA）GPU 上并行将数千个 DirectX DXIL 计算着色器直接编译为**原生硬件二进制机器码**——支持 **AMD RDNA2/3/4 (`gfx1030`/`gfx1100`/`gfx1200`)** 与 **NVIDIA Turing/Ampere/Ada SASS (`sm_75`/`sm_80`/`sm_86`/`sm_89`)**，不经过 SPIR-V、不经过 PTX、无需驱动 JIT。
 
 ![端到端性能基准测试](docs/benchmark.svg)
 
@@ -55,6 +55,8 @@ make build/ref_amdclang.hsaco build/bench_exec_eff && ./build/bench_exec_eff   #
 `gpusc` 生成的原生硬件机器码相对于 AMD LLVM `-O3 -ffast-math`（RDNA3）与 NVIDIA `nvcc -O3 -use_fast_math`（SASS `sm_89`）的执行速度（越高越好，100% = 持平）。数据为 RX 7900 XTX 与 RTX 4090 在 400 万线程下的实测中位数。在此规模下多数着色器受显存带宽限制，因此持平即为实际上限：
 
 ![生成指令执行性能（越高越好）](docs/efficiency.svg)
+
+在 96 个随机生成的计算密集型着色器（循环内算术，几乎不访问显存）上，相对于同样的厂商编译器，几何平均速度在 RX 7900 XTX 上为 104%，在 RTX 4090 与 RTX 2070 SUPER 上均为 101%；单个着色器约在 0.83 至 1.4 倍之间。小型计数循环默认最多展开 4 倍（`GpuscTune` 的 `unroll`），代码因此变大，编译时间约为原来的两倍；`--search` 还会尝试 8 倍。
 
 ## 测试套件合规性
 

@@ -58,6 +58,8 @@ Execution speed of `gpusc`-emitted native machine code relative to AMD LLVM `-O3
 
 ![Emitted ISA Performance (higher is better)](docs/efficiency.svg)
 
+On 96 generated compute-bound shaders (arithmetic in a loop, little memory traffic), geometric mean speed relative to the same vendor compilers is 104% on the RX 7900 XTX, and 101% on both the RTX 4090 and the RTX 2070 SUPER. Individual shaders range from about 0.83x to 1.4x. Small counted loops are unrolled up to 4x by default (`unroll` in `GpuscTune`), which makes their code larger and takes about twice as long to compile; `--search` also tries 8x.
+
 ## Test Suite Compliance
 
 - **Bundled compute execution suite** ([`shaders/hlsl/`](shaders/hlsl/)): **21/21 passed** live hardware execution against CPU reference on **AMD RX 7900 XTX** (`gfx1100` `.hsaco`), **NVIDIA RTX 4090** (`sm_89` direct `.cubin`, zero PTX/JIT), and **NVIDIA RTX 2070 SUPER** (`sm_75` direct `.cubin`, zero PTX/JIT), plus **21/21** clean disassembly across all 7 targets (`llvm-objdump` on `gfx1030`/`gfx1100`/`gfx1200` and `nvdisasm` on `sm_75`/`sm_80`/`sm_86`/`sm_89`, zero WAR hazards).

@@ -20,17 +20,25 @@ struct Scratch {
         return c < 0xFFFFFFFEull ? uint32_t(c) : 0xFFFFFFFEu;
     }
 
-    HD_STAGE GpuscStatus generate(const uint8_t* in_buf, const GpuscShaderJob& job, uint32_t target, const GpuscTune& tune, uint32_t& out_len) {
+    HD_STAGE GpuscStatus generate(const uint8_t* in_buf, const GpuscShaderJob& job, uint32_t target, GpuscTune tune, uint32_t& out_len) {
+        for (;;) { // once more without unrolling if that is what made the code too big
+            GpuscStatus st = generate_once(in_buf, job, target, tune, out_len);
+            if (st == GPUSC_OK || tune.unroll < 2u || !ir.unrolled) return st;
+            tune.unroll = 1;
+        }
+    }
+
+    HD_STAGE GpuscStatus generate_once(const uint8_t* in_buf, const GpuscShaderJob& job, uint32_t target, const GpuscTune& tune, uint32_t& out_len) {
         ir.ver = ir.nty = ir.nfn = ir.nval = ir.nbb = ir.ninst = ir.nop = ir.ncp = ir.nmd = ir.md_ep = ir.md_res = ir.nres = ir.nbi = ir.err_det = 0;
         ir.nt[0] = ir.nt[1] = ir.nt[2] = 1; ir.ep_fn = -1;
         ir.nhdl = ir.nagg = ir.nctr = ir.max_reg = ir.rpo_n = ir.lds_bytes = ir.alloca_bytes = ir.cglob_bytes = ir.next_slot = 0;
-        ir.has_backedge = ir.has_barrier = ir.has_lds = ir.has_alloca = ir.has_cglob = false;
+        ir.has_backedge = ir.has_barrier = ir.has_lds = ir.has_alloca = ir.has_cglob = ir.unrolled = false;
 
         ir.dxbc.kind = 0;
         GpuscStatus st = parse_dxbc(in_buf + job.input_offset, job.input_size, ir.dxbc);
         if (st == GPUSC_OK) st = ir.decode_dxil();
         if (st != GPUSC_OK) return st;
-        ir.tn = tune;
+        ir.tn = tune; ir.nv = target > GPUSC_TARGET_RDNA4;
         ir.simplify();
 
         return (target <= GPUSC_TARGET_RDNA4) ? rdna.emit(ir, target, tmp_out, AUTO_TMP_CAP, out_len)
