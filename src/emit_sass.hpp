@@ -995,7 +995,7 @@ struct SassEmitter {
         cap = out_cap_bytes >> 3; len = 0; ov = false; st = GPUSC_OK; arch = target_arch;
         n_patch = 0; n_tramp = 0; ir.nhdl = 0; ncglob = 0;
         is_3d = (ir.nt[1] > 1u || ir.nt[2] > 1u);
-        if (!ir.alloc_regs(RaCfg{12, 240, 252, 0x10000u, 2, 8, false, 2, 0, 0, 8, 3, 4})) return GPUSC_ERR_OUT_OF_SCRATCH;
+        if (!ir.alloc_regs(RaCfg{12, 240, 252, 0x10000u, 2, 8, false, 2, 0, 0, 8, 3, 4, false})) return GPUSC_ERR_OUT_OF_SCRATCH;
         GpuscStatus be = bind_all(ir); if (be != GPUSC_OK) return be;
 
         cyc = hz_end = 0; ac_ok = false; for (uint32_t i = 0; i < 8u; ++i) p_ready[i] = p_slow[i] = 0;

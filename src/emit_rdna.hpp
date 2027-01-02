@@ -22,7 +22,8 @@ struct RdnaEmitter {
     uint32_t  dl_pos, dl_ic, sw_mark;
     Snap      snap; VInst prev; uint32_t prev_end, snap_d;
     uint32_t  ac_vid, ac_key, ac_gen;              // v5 = ac_vid * ac_key
-    bool      spend, ds_out, memx, ov, big_cfg, is_3d, legacy;
+    uint32_t  nk, k_sg, k_val[8]; // literals held in SGPRs
+    bool      spend, ds_out, memx, ov, big_cfg, clampf, is_3d, legacy;
     GpuscStatus st;
 
     // Control-flow plan, indexed by position in ir.rpo
@@ -173,6 +174,9 @@ struct RdnaEmitter {
         if (((x.vd ^ y.vd) & 1u) == 0u) return false;
         for (uint32_t i = 0; i < 3; ++i) if (y.s[i].e == (0x100u | x.vd)) return false;
         if (x.has_lit && y.has_lit && x.lit != y.lit) return false;
+        // Addends (v_fmac: its destination, v_fmamk: the second register) come from one even and one odd register; anything else hangs the GPU
+        auto addend = [](const VInst& v) -> uint32_t { return v.dop == 0u ? v.vd : (v.dop == 2u ? v.s[1].e & 0xFFu : 0x100u); };
+        uint32_t ax = addend(x), ay = addend(y); if (ax < 0x100u && ay < 0x100u && ((ax ^ ay) & 1u) == 0u) return false;
         uint32_t sc[6], n = (x.has_lit || y.has_lit) ? 1u : 0u;
         auto add = [&](uint32_t e) { if (e >= 0x80u) return; for (uint32_t i = 0; i < n; ++i) if (sc[i] == e) return; sc[n++] = e; };
         sc[0] = 0xFFFFu; add(x.s[0].e); add(y.s[0].e); if (x.dop == 9u) add(0x6Au); if (y.dop == 9u) add(0x6Au);
@@ -235,6 +239,7 @@ struct RdnaEmitter {
             if (comm) { Src t = a; a = b; b = t; }
             else if (op == FSUB || op == ISUB) { Src t = a; a = b; b = t; op++; }
         }
+        if (clampf) { v3(0x100u + vop2_code(op), vd, a, b, N(), 0x8000u); return; }
         if (isv(b)) {
             VInst v = {(vop2_code(op) << 25) | ((vd & 0xFFu) << 17) | ((b.e & 0xFFu) << 9) | a.e, 0, a.lit, 1, a.e == 0xFFu, {a, b, C(0)}, uint16_t(vd), 0, dop_of(op), comm, false, false};
             valu(v); return;
@@ -242,11 +247,14 @@ struct RdnaEmitter {
         v3(0x100u + vop2_code(op), vd, a, b, N());
     }
     HD_FAST uint32_t vop3_code(uint32_t o) const {
+        if (is_r4() && o >= 0x219u && o <= 0x25Fu) switch (o) { case 0x219u: return 0x229u; case 0x21Cu: return 0x22Au; case 0x25Eu: return 0x269u; case 0x25Fu: return 0x268u; default: return o; }
         if (!is_r2()) return o;
         switch (o) {
             case 0x32Cu: return 0x169u; case 0x32Du: return 0x16Au; case 0x213u: return 0x14Bu; case 0x227u: return 0x15Fu;
             case 0x210u: return 0x148u; case 0x211u: return 0x149u; case 0x212u: return 0x14Au; case 0x31Eu: return 0x364u; case 0x300u: return 0x30Fu;
             case 0x301u: return 0x310u; case 0x120u: return 0x128u; case 0x121u: return 0x129u; case 0x246u: return 0x346u; case 0x247u: return 0x347u;
+            case 0x219u: case 0x21Au: case 0x21Bu: return o - 0xC8u; case 0x21Cu: case 0x21Du: case 0x21Eu: return o - 0xC8u; case 0x21Fu: case 0x220u: case 0x221u: return o - 0xC8u;
+            case 0x20Au: return 0x142u; case 0x32Eu: return 0x16Cu; case 0x2FEu: return 0x176u;
             case 0x255u: return 0x36Du; case 0x256u: return 0x36Fu; case 0x257u: return 0x371u; case 0x258u: return 0x372u; case 0x240u: return 0x178u; case 0x20Bu: return 0x143u; case 0x31Du: return 0x363u;
             default: return o;
         }
@@ -270,7 +278,7 @@ struct RdnaEmitter {
         if (isc(a) && !isc(b)) { Src t = a; a = b; b = t; }
         if (neg && isc(c) && (neg & 2u)) { c = C(cval(c) ^ 0x80000000u); neg &= ~2u; }
         if (neg && isc(b) && (neg & 1u)) { b = C(cval(b) ^ 0x80000000u); neg &= ~1u; }
-        if (!neg) {
+        if (!neg && !clampf) {
             if (!isv(b) && isv(a) && !isc(b)) { Src t = a; a = b; b = t; }
             if (c.e == (0x100u | vd) && (isv(a) || isv(b))) {
                 Src x = isv(b) ? a : b, y = isv(b) ? b : a;
@@ -288,7 +296,7 @@ struct RdnaEmitter {
                 valu(v); return;
             }
         }
-        v3(0x213, vd, a, b, c, 0, ((neg & 1u) << 29) | ((neg & 2u) << 30));
+        v3(0x213, vd, a, b, c, clampf ? 0x8000u : 0u, ((neg & 1u) << 29) | ((neg & 2u) << 30));
     }
     HD_FAST uint32_t vopc_code(uint32_t o) const {
         if (!is_r2()) return o;
@@ -451,6 +459,100 @@ struct RdnaEmitter {
         }
         mov(vd, R(rem ? 7 : 6));
     }
+    // Constant for a 64-bit operand: negative and floating-point inline constants would be widened, literals are zero-extended
+    HD_FAST static Src wide(Src c) { if (c.e > 0xC0u && c.e < 0xFFu) { c.lit = cval(c); c.e = 0xFFu; } return c; }
+    // Literal as an operand, through its SGPR if it was given one at the start of the shader
+    HD_FAST Src K(Src c) const { if (c.e == 0xFFu) for (uint32_t i = 0; i < nk; ++i) if (k_val[i] == c.lit) return SG(k_sg + i); return c; }
+    // Give the second literal of fused operations an SGPR
+    HD_STAGE void plan_literals(const IrState& ir) {
+        nk = 0; k_sg = ir.sg_end;
+        auto lit = [&](uint32_t v) { return ir.is_const(v) && C(ir.cbits(v)).e == 0xFFu; };
+        for (uint32_t i = 0; i < ir.ninst; ++i) {
+            const Inst& in = ir.inst[i]; if (ir.is_skipped(i)) continue;
+            uint32_t b = ir.is_minmax(in) ? 1u : 0u; if (!b && !ir.is_mad64(in)) continue;
+            for (uint32_t k = b; k < b + 2u; ++k) if (const Inst* f = fused(ir, ir.iop(in, k))) {
+                uint32_t o = ir.iop(in, 2u * b + 1u - k), m = lit(ir.iop(*f, b + 1u)) ? ir.iop(*f, b + 1u) : ir.iop(*f, b);
+                if (!lit(o) || !lit(m) || ir.cbits(o) == ir.cbits(m)) break;
+                uint32_t v = ir.cbits(m), q = 0; while (q < nk && k_val[q] != v && k_val[q] != ir.cbits(o)) ++q;
+                if (q == nk && nk < 8u && k_sg + nk < 88u) { s_mov_c(k_sg + nk, C(v)); k_val[nk++] = v; }
+                break;
+            }
+        }
+    }
+    // vd = low half of a * b + c; hi: vd + 1 may be overwritten
+    HD_STAGE void mad_lo(const IrState& ir, uint32_t vd, bool hi, Src a, Src b, Src c, bool u24) {
+        if (isc(a)) { Src t = a; a = b; b = t; }
+        if (u24) { v3(0x20B, vd, a, b, c); return; }
+        c = wide(c);
+        if (b.e == 0xFFu && c.e == 0xFFu && b.lit != c.lit) { Src t = K(b); if (t.e == 0xFFu) c = K(c); else b = t; }
+        auto hit = [&](Src x, uint32_t n) { uint32_t r = x.e & 0xFFu; return isv(x) && r < vd + 2u && r + n > vd; };
+        uint32_t sc = (!isv(a) ? 1u : 0u) + (!isv(b) && b.e != a.e && !(isc(b) && b.e != 0xFFu) ? 1u : 0u) + (c.e == 0xFFu ? 1u : 0u);
+        if (!hi || sc > 2u || (b.e == 0xFFu && c.e == 0xFFu && b.lit != c.lit) || (!isv(c) && !isc(c)) || (isv(c) && (c.e & 0xFFu) + 1u >= ir.max_reg) || hit(a, 1) || hit(b, 1) || hit(c, 2)) {
+            mul_lo(4, a, b); v2(IADD, vd, c, R(4)); return;
+        }
+        mad64(a, b, c, false, vd);
+    }
+    // 64-bit multiply-add into v[d:d+1]; `hi`: which half is used afterwards
+    HD_STAGE void mad64(Src a, Src b, Src c, bool hi, uint32_t d = 6) {
+        touch_v(d, false); touch_v(d + 1u, false); gone(d + 1u); if (!isv(c)) { c = wide(c); touch(c); }
+        VInst v = {0xD4000000u | (vop3_code(0x2FEu) << 16) | (is_r2() ? 0x7D00u : 0x7C00u) | d, (c.e << 18) | (b.e << 9) | a.e, b.e == 0xFFu ? b.lit : c.lit, 2, b.e == 0xFFu || c.e == 0xFFu, {a, b, c}, uint16_t(d + (hi ? 1u : 0u)), 0, 0xFF, false, false, false};
+        valu(v);
+    }
+    HD_FAST void shr(uint32_t vd, uint32_t vs, uint32_t k) { if (k) v2(LSHR, vd, C(k), R(vs)); else mov(vd, R(vs)); }
+    // vd = n / d for a constant d > 0 and n <= nmax; clobbers v4, v6, v7. n is not in those registers.
+    HD_STAGE void udiv_const(uint32_t vd, Src n, uint32_t d, uint32_t nmax) {
+        uint32_t l = 31; while (!(d >> l)) --l; // floor(log2 d)
+        if (nmax < d) { mov_c(vd, 0); return; }
+        if (!(d & (d - 1u))) { if (l) v2(LSHR, vd, C(l), n); else mov(vd, n); return; }
+        // ceil(2^K / d) works as a reciprocal when its excess e satisfies e * nmax < 2^K
+        auto recip = [&](uint32_t K, uint64_t& M) -> bool { uint64_t P = 1ull << K; M = P / d + 1u; return (M * d - P) * nmax < P; };
+        uint64_t M;
+        if (nmax < (1u << 24)) { // full-rate 24-bit multiplies
+            if (recip(32, M) && M < (1u << 24)) { v2(0x0C, vd, C(uint32_t(M)), n); return; }
+            for (uint32_t K = l; K < 32u; ++K) if (recip(K, M) && M * nmax <= 0xFFFFFFFFull && M < (1u << 24)) { v2(0x0B, vd, C(uint32_t(M)), n); v2(LSHR, vd, C(K), R(vd)); return; }
+            for (uint32_t K = 33; K < 40u; ++K) if (recip(K, M) && M < (1u << 24)) { v2(0x0C, vd, C(uint32_t(M)), n); v2(LSHR, vd, C(K - 32u), R(vd)); return; }
+        }
+        for (uint32_t s = 0; s <= l; ++s) if (recip(32u + s, M) && M <= 0xFFFFFFFFull) { mul_hi(vd, n, C(uint32_t(M))); if (s) v2(LSHR, vd, C(s), R(vd)); return; }
+        // Otherwise round the reciprocal down and bump the dividend: floor((n + 1) * M / 2^(32 + l))
+        M = (1ull << (32u + l)) / d; if (!isv(n)) { mov(4, n); n = R(4); } // one literal in a 32-bit and a 64-bit slot counts twice
+        mad64(n, C(uint32_t(M)), C(uint32_t(M)), true); shr(vd, 7, l);
+    }
+    // vd = n / |d|, rounding towards zero; clobbers v4, v6, v7
+    HD_STAGE void sdiv_const(uint32_t vd, Src n, uint32_t d, bool neg) { // d = |divisor|; neg: negate the result
+        uint32_t l = 31; while (!(d >> l)) --l;
+        if (!(d & (d - 1u))) {
+            if (!l) { if (neg) v2(ISUB, vd, C(0), n); else mov(vd, n); return; }
+            if (l > 1u) { v2(ASHR, vd, C(31), n); v2(LSHR, vd, C(32u - l), R(vd)); } else v2(LSHR, vd, C(31), n);
+            v2(IADD, vd, n, R(vd)); v2(ASHR, vd, C(l), R(vd)); if (neg) v2(ISUB, vd, C(0), R(vd)); return;
+        }
+        uint32_t s = 0; uint64_t M = 0;
+        for (;; ++s) { uint64_t P = 1ull << (32u + s); M = P / d + 1u; if (M * d - P <= (2ull << s)) break; }
+        v3(0x32E, vd, n, C(uint32_t(M)), N()); if (M >> 31) v2(IADD, vd, n, R(vd));
+        if (s) v2(ASHR, vd, C(s), R(vd));
+        v2(ASHR, 4, C(31), n); if (neg) v2(ISUB, vd, R(4), R(vd)); else v2(ISUB, vd, R(vd), R(4));
+    }
+    // vd = n - q * d with |q| <= qmax; clobbers v4, v6, v7. hi: vd + 1 may be overwritten too
+    HD_STAGE void rem_const(const IrState& ir, uint32_t vd, bool hi, Src n, Src q, uint32_t d, uint32_t qmax) {
+        uint32_t nd = 0u - d, a = (d >> 31) ? nd : d;
+        if (qmax < (1u << 23) && a <= (1u << 23)) { v3(0x20A, vd, q, C(nd), n); return; }
+        if (a == d && ((d - 1u) & (d - 2u)) == 0u) { uint32_t k = 0; while ((1u << k) < d - 1u) ++k; v3(0x246, 4, q, C(k), q); v2(ISUB, vd, n, R(4)); return; }
+        if (!isv(n) || (n.e & 0xFFu) + 1u >= ir.max_reg) { mov(4, n); n = R(4); } // the addend is a register pair of which only the low half matters
+        uint32_t nr = n.e & 0xFFu, qr = q.e & 0xFFu;
+        if (hi && !(nr + 2u > vd && nr < vd + 2u) && !(qr + 1u > vd && qr < vd + 2u)) { mad64(q, C(nd), n, false, vd); return; }
+        mad64(q, C(nd), n, false); mov(vd, R(6));
+    }
+    HD_STAGE void idiv_const(const IrState& ir, uint32_t vd, bool hi, Src n, uint32_t nv, uint32_t c, bool sgn, bool rem) {
+        uint32_t nmax = ir.umax(nv); bool neg = sgn && (c >> 31); uint32_t d = neg ? 0u - c : c;
+        if (isc(n)) { mov(5, n); n = R(5); }
+        if (sgn && nmax > 0x7FFFFFFFu) {
+            if (rem && d == 1u) { mov_c(vd, 0); return; }
+            uint32_t q = rem && hi ? 6u : vd; sdiv_const(q, n, d, neg && !rem); if (rem) rem_const(ir, vd, hi, n, R(q), d, 0x80000000u / d); return;
+        }
+        if (rem && !(d & (d - 1u))) { v2(AND, vd, C(d - 1u), n); return; }
+        if (rem && nmax < d) { mov(vd, n); return; }
+        uint32_t q = rem && hi ? 6u : vd; udiv_const(q, n, d, nmax);
+        if (rem) rem_const(ir, vd, hi, n, R(q), d, nmax / d); else if (neg) v2(ISUB, vd, C(0), R(vd));
+    }
     HD_STAGE void emit_idiv(uint32_t vd, Src a, Src b, bool sgn, bool rem) {
         if (!sgn) { mov(4, a); mov(5, b); udiv_core(vd, rem); return; }
         mov(4, a); mov(5, b);
@@ -480,6 +582,8 @@ struct RdnaEmitter {
         if (rem) { mov(dlo, R(1)); mov(dhi, R(2)); } else { mov(dlo, R(4)); mov(dhi, R(5)); }
         if (sgn) { sub64_v(1, 2, C(0), C(0), R(dlo), R(dhi)); csel(dlo, R(dlo), R(1), 91); csel(dhi, R(dhi), R(2), 91); }
     }
+
+    HD_FAST const Inst* fused(const IrState& ir, uint32_t v) const { return v < ir.nval && ir.val[v].kind == V_INST && ir.is_skipped(ir.val[v].lo) && !ir.val[v].sreg ? &ir.inst[ir.val[v].lo] : nullptr; }
 
     // ---- DXIL intrinsics ----
     HD_FAST void bool_out(uint32_t vd, uint32_t m) { csel(vd, C(0), C(1), m); }
@@ -574,7 +678,7 @@ struct RdnaEmitter {
                 join(); break;
             }
             case dxil::OP_FABS: v2(AND, vd, C(0x7FFFFFFFu), A(1)); break;
-            case dxil::OP_SAT:  v3(0x100u + vop2_code(FMAX), vd, C(0), A(1), N(), 0x8000u); break;
+            case dxil::OP_SAT:  if (const Inst* f = fused(ir, ir.iop(in, 1))) { clampf = true; emit_binop(ir, *f, vd); clampf = false; } else v3(0x100u + vop2_code(FMAX), vd, C(0), A(1), N(), 0x8000u); break;
             case dxil::OP_SIN: case dxil::OP_COS: v2(FMUL, 1, C(0x3E22F983u), V(1, 1)); v1(0x20u, 1, R(1)); v1(op == dxil::OP_SIN ? 0x35u : 0x36u, vd, R(1), true); break;
             case dxil::OP_TAN:  v2(FMUL, 1, C(0x3E22F983u), V(1, 1)); v1(0x20u, 1, R(1)); v1(0x36, 7, R(1), true); v1(0x35, 6, R(1), true); v1(0x2A, 7, R(7), true); v2(FMUL, vd, R(6), R(7)); break;
             case dxil::OP_ATAN: emit_atan(vd, V(1, 4).e & 0xFFu); break;
@@ -585,6 +689,12 @@ struct RdnaEmitter {
             }
             case dxil::OP_CNTB: v3(0x31E, vd, A(1), C(0), N()); break;
             case dxil::OP_FMIN: case dxil::OP_FMAX: case dxil::OP_IMIN: case dxil::OP_IMAX: case dxil::OP_UMIN: case dxil::OP_UMAX: {
+                for (uint32_t k = 1; k < 3u; ++k) if (const Inst* f = fused(ir, ir.iop(in, k))) {
+                    uint32_t io = ir.cint(ir.iop(*f, 0)), code = IrState::minmax3_op(op, io); Src x = src(ir, ir.iop(*f, 1)), y = src(ir, ir.iop(*f, 2)), z = A(3u - k);
+                    if (is_r2() && ((op ^ io) & 1u)) { code = 0x21Fu + ((op - dxil::OP_FMAX) >> 1); if (isc(x)) { Src t = x; x = y; y = t; } } // v_med3
+                    if (z.e == 0xFFu) { if (x.e == 0xFFu && x.lit != z.lit) x = K(x); if (y.e == 0xFFu && y.lit != z.lit) y = K(y); }
+                    v3(code, vd, x, y, z); return;
+                }
                 static constexpr uint8_t M[6] = {0x10, 0x0F, 0x12, 0x11, 0x14, 0x13}; v2(M[op - dxil::OP_FMAX], vd, A(1), A(2)); break;
             }
             case dxil::OP_FMAD: case dxil::OP_FMA: fma(vd, A(1), A(2), A(3)); break;
@@ -659,6 +769,7 @@ struct RdnaEmitter {
             uint32_t mv = ir.iop(in, side); if (mv >= ir.nval || ir.val[mv].kind != V_INST || !ir.is_skipped(ir.val[mv].lo) || ir.val[mv].sreg) continue;
             const Inst& fm = ir.inst[ir.val[mv].lo]; Src a = src(ir, ir.iop(fm, 0)), b = src(ir, ir.iop(fm, 1)), c = src(ir, ir.iop(in, 1 - side));
             if (ir.is_f(in.ty)) fma(vd, a, b, c, in.op == 1 ? (side == 0 ? 2u : 1u) : 0u);
+            else if (in.op == 0 && fm.op == 2) mad_lo(ir, vd, ir.val[in.vid].reg_hi != 0, a, b, c, ir.is_u24(fm));
             else v3(IrState::fuse_op(in.op, fm.op), vd, a, b, c);
             return;
         }
@@ -684,7 +795,8 @@ struct RdnaEmitter {
             case 0: v2(IADD, vd, a, b); break;
             case 1: v2(ISUB, vd, a, b); break;
             case 2: if (isc(b)) mul_imm(vd, a, cval(b)); else mul_lo(vd, a, b); break;
-            case 3: case 4: case 5: case 6: emit_idiv(vd, a, b, in.op == 4 || in.op == 6, in.op >= 5); break;
+            case 13: { const Inst& qi = ir.inst[ir.val[ib].lo]; uint32_t c = ir.cint(ir.iop(qi, 1)); rem_const(ir, vd, ir.val[in.vid].reg_hi != 0, a, b, c, qi.op == 4 && ir.umax(ia) > 0x7FFFFFFFu ? 0x80000000u / ((c >> 31) ? 0u - c : c) : ir.umax(ia) / ((qi.op == 4 && (c >> 31)) ? 0u - c : c)); break; }
+            case 3: case 4: case 5: case 6: if (isc(b) && cval(b)) { idiv_const(ir, vd, ir.val[in.vid].reg_hi != 0, a, ia, cval(b), in.op == 4 || in.op == 6, in.op >= 5); break; } emit_idiv(vd, a, b, in.op == 4 || in.op == 6, in.op >= 5); break;
             case 7: case 8: case 9: v2(LSHL + in.op - 7u, vd, b, a); break;
             case 10: case 11: case 12: v2(AND + in.op - 10u, vd, a, b); break;
             default: fail(ir, in.op); break;
@@ -950,11 +1062,31 @@ struct RdnaEmitter {
         sop2(S_OR, r, r, m);
     }
 
+    // May the back-edge copies of the loop [h, l] also run on its exit? Only if nothing they overwrite is read outside the loop.
+    HD_STAGE bool copies_early(const IrState& ir, uint32_t h, uint32_t l) const {
+        uint8_t dr[MAX_PHI], ih[MAX_PHI]; uint32_t sv[MAX_PHI]; bool nt = false; uint64_t d[4] = {};
+        uint32_t np = ir.gather_phis(ir.rpo[l], ir.rpo[h], dr, sv, ih, nt);
+        for (uint32_t k = 0; k < np; ++k) d[dr[k] >> 6] |= 1ull << (dr[k] & 63u);
+        auto hit = [&](uint32_t r) { return r && (d[r >> 6] >> (r & 63u) & 1u); };
+        auto inside = [&](uint32_t b) { uint32_t p = rpos[b]; return p >= h && p <= l; };
+        bool ok = np != 0u;
+        for (uint32_t i = 0; i < ir.ninst && ok; ++i) {
+            const Inst& u = ir.inst[i]; if (rpos[u.bb] == 0xFFFFu || inside(u.bb)) continue;
+            ir.for_each_op(u, [&](uint32_t v) {
+                if (v >= ir.nval || ir.val[v].kind != V_INST) return;
+                const Inst& x = ir.inst[ir.val[v].lo]; if (!inside(x.bb)) return;
+                // Values read through another instruction (addresses, handles, aggregates) are not worth tracing
+                if (x.kind == I_GEP || x.kind == I_CMPXCHG || u.kind == I_EXTVAL || ir.is_dxop(x, dxil::OP_CREATE_HANDLE) || hit(ir.val[v].reg) || hit(ir.val[v].reg_hi)) ok = false;
+            });
+        }
+        return ok;
+    }
     HD_STAGE void emit_term(IrState& ir, uint32_t i) {
         const Inst& t = term(ir, i); uint32_t b = ir.rpo[i], n = n_pos;
         if (t.kind == I_RET || t.kind == I_UNREACH) return;
-        settle();
         int32_t ci = ctr_at(ir, i, true);
+        bool early = ci >= 0 && copies_early(ir, ir.ctr[ci].hdr, i); if (early) phi_copies(ir, b, ir.rpo[ir.ctr[ci].hdr], 0, 0);
+        settle();
         if (preg[i]) s_mov(preg[i], 0x7E);
         for (uint32_t j = i + 1; j < n; ++j) if (cov[j] == i && !(cf[j] & (CF_COVER | CF_CHAIN | CF_DEAD))) sop2(S_OR, mreg[j], mreg[j], 0x7E);
         if (ci >= 0) { // lane-uniform loop
@@ -965,7 +1097,7 @@ struct RdnaEmitter {
             static constexpr uint8_t SC[10] = {0x06, 0x07, 0x08, 0x09, 0x0A, 0x0B, 0x02, 0x03, 0x04, 0x05}; // eq ne ugt uge ult ule sgt sge slt sle
             i1(0xBF000000u | (uint32_t(SC[c.op]) << 16) | (bd.e << 8) | c.sreg); if (bd.e == 0xFFu) w(bd.lit);
             uint8_t dr[MAX_PHI], ih[MAX_PHI]; uint32_t sv[MAX_PHI]; bool nt = false;
-            if (!ir.gather_phis(b, ir.rpo[h], dr, sv, ih, nt)) { patch_br(s_br(t_back ? 0 : 3), body_pos[h]); join(); }
+            if (early || !ir.gather_phis(b, ir.rpo[h], dr, sv, ih, nt)) { patch_br(s_br(t_back ? 0 : 3), body_pos[h]); join(); }
             else { uint32_t x = s_br(t_back ? 3 : 0); phi_copies(ir, b, ir.rpo[h], 0, 0); settle(); patch_br(s_br(2), body_pos[h]); patch_br(x, len); join(); }
             phi_copies(ir, b, o, 0, 0); settle();
             if (!(cf[oj] & CF_CHAIN) || oj != i + 1u) enter(i, oj, 0x7E, false);
@@ -1104,7 +1236,7 @@ struct RdnaEmitter {
 
     HD_STAGE GpuscStatus emit(IrState& ir, uint32_t target_arch, uint8_t* out_bytes, uint32_t out_cap_bytes, uint32_t& out_len_bytes) {
         buf = reinterpret_cast<uint32_t*>(out_bytes);
-        cap = out_cap_bytes >> 2; len = ic = 0; ov = false; st = GPUSC_OK; arch = target_arch; cglob_fix_n = 0;
+        cap = out_cap_bytes >> 2; clampf = false; len = ic = 0; ov = false; st = GPUSC_OK; arch = target_arch; cglob_fix_n = 0;
         clr(pvm); clr(pds); clr(ptr_); valu_seq = 1; valu_ready = 0; sw_mark = 0; spend = ds_out = false; ac_vid = 0xFFFFFFFFu; ac_gen = ac_key = 0; snap_d = 99; n_pos = 0;
         for (uint32_t i = 0; i < 256u; ++i) v_age[i] = 0;
         for (uint32_t i = 0; i < 20u; ++i) s_age[i] = 0;
@@ -1118,7 +1250,7 @@ struct RdnaEmitter {
             uint32_t sg = 20u + nmask;
             GpuscStatus bs = bind_all(ir, sg); if (bs != GPUSC_OK) return bs;
             sg = (sg + 3u) & ~3u; if (sg > 88u) sg = 88u;
-            RaCfg rc = {big_cfg ? 9u : 8u, 240, 252, 0x80000u, 0, 1, true, 3, uint16_t(sg), 88, 0x6A, 94, uint16_t(11u - ir.nctr)};
+            RaCfg rc = {big_cfg ? 9u : 8u, 240, 252, 0x80000u, 0, 1, true, 3, uint16_t(sg), 88, 0x6A, 94, uint16_t(11u - ir.nctr), !is_r2()};
             if (!ir.alloc_regs(rc)) return GPUSC_ERR_OUT_OF_SCRATCH;
             bool ok = true; // a loop bound that found no SGPR cannot be compared by the scalar unit
             for (uint32_t c = 0; c < ir.nctr; ++c) if (!ir.is_const(ir.ctr[c].bound) && !ir.val[ir.ctr[c].bound].sreg) ok = false;
@@ -1132,6 +1264,7 @@ struct RdnaEmitter {
         if (is_r4() && need_gid) {
             s_mov(13, 0x75); i2(0x8B00FF00u | (14u << 16) | 0x73u, 0xFFFFu); i1(0x85000000u | (15u << 16) | (0x90u << 8) | 0x73u);
         }
+        plan_literals(ir);
         if (need_tid) tid(ir, 3, 0);
         if (ir.ncbg || ir.ncb || n_tab) {
             for (uint32_t g = 0; g < ir.ncbg; ++g) { touch_s(4); uint32_t z = ir.cbg[g].n, o = 0; while ((1u << o) < z) o++; s_load(o, ir.cbg[g].sreg, 4, ir.cbg[g].off * 4u); }

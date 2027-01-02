@@ -126,7 +126,7 @@ int main() {
         }
     }
     if (fails) return 1;
-    std::printf("[PASS] 4/4 SASS targets (sm_75/80/86/89) x 20 shaders compiled bit-exact on %s\n", cuda ? "CUDA GPU == CPU" : "CPU");
+    std::printf("[PASS] 4/4 SASS targets (sm_75/80/86/89) x 21 shaders compiled bit-exact on %s\n", cuda ? "CUDA GPU == CPU" : "CPU");
 
     CudaApi cu;
     if (cu.init()) {

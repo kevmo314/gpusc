@@ -30,6 +30,7 @@ struct RaCfg {
     uint8_t  tid_reg;                 // register permanently holding SV_DispatchThreadID.x (0 = none)
     uint16_t sg_lo, sg_hi;            // SGPR range available for hoisted CBV scalars
     uint16_t mask_fuse, mask_lo, mask_n; // i1 lane masks: register for "next instruction" use, and general pool
+    bool     maxmin;                  // the target has v_maxmin / v_minmax
 };
 
 struct IrState {
@@ -730,10 +731,120 @@ struct IrState {
     // Three-operand integer forms: canonical VOP3 opcode of `(a fm b) in c`, 0 if none. fm=0xFF: can `in` absorb anything?
     HD_FAST static uint32_t fuse_op(uint32_t in_op, uint32_t fm_op) {
         if (fm_op == 0xFFu) return in_op == 0 || in_op == 7 || in_op == 11 || in_op == 12;
-        if (in_op == 0)  return fm_op == 7 ? 0x246u : (fm_op == 0 ? 0x255u : 0u);
+        if (in_op == 0)  return fm_op == 2 ? 0x2FEu : fm_op == 7 ? 0x246u : (fm_op == 0 ? 0x255u : 0u);
         if (in_op == 7)  return fm_op == 0 ? 0x247u : 0u;
         if (in_op == 11) return fm_op == 7 ? 0x256u : (fm_op == 10 ? 0x257u : (fm_op == 11 ? 0x258u : 0u));
         return (in_op == 12 && fm_op == 12) ? 0x240u : 0u;
+    }
+    // x * C that is one or two shifts/adds: no better as a multiply-add
+    HD_FAST bool is_shift_add(const Inst& fm) const {
+        uint32_t c = is_const(iop(fm, 1)) ? cint(iop(fm, 1)) : 0u; if (!c) return is_const(iop(fm, 1));
+        while (!(c & 1u)) c >>= 1;
+        return ((c - 1u) & (c - 2u)) == 0u || c == 1u;
+    }
+    // Is this `a * b + c` with the multiply fused, needing a 64-bit multiply-add?
+    HD_STAGE bool is_mad64(const Inst& in) const {
+        if (in.kind != I_BINOP || in.op != 0u || is_f(in.ty) || is_64(in.ty)) return false;
+        for (uint32_t k = 0; k < 2u; ++k) { uint32_t v = iop(in, k); if (v < nval && val[v].kind == V_INST && is_skipped(val[v].lo)) { const Inst& m = inst[val[v].lo]; return m.kind == I_BINOP && m.op == 2u && !is_u24(m); } }
+        return false;
+    }
+    HD_FAST bool is_u24(const Inst& m) const { return umax(iop(m, 0)) < (1u << 24) && umax(iop(m, 1)) < (1u << 24); }
+    // min/max pairs: canonical VOP3 opcode of `outer(inner(a, b), c)`, 0 if none. f: 0 = f32, 1 = i32, 2 = u32
+    HD_FAST static uint32_t minmax3_op(uint32_t outer, uint32_t inner) {
+        uint32_t f = (outer - dxil::OP_FMAX) >> 1, mo = (outer - dxil::OP_FMAX) & 1u, mi = (inner - dxil::OP_FMAX) & 1u;
+        if (((inner - dxil::OP_FMAX) >> 1) != f) return 0u;
+        if (mo == mi) return (mo ? 0x219u : 0x21Cu) + f;
+        return (f == 0u ? 0x25Eu : (f == 1u ? 0x264u : 0x262u)) + (mo ? 0u : 1u);
+    }
+    HD_FAST bool is_minmax(const Inst& in) const {
+        if (in.kind != I_CALL || in.n != 3u || in.fn >= nfn || !fn[in.fn].dxop || is_64(in.ty)) return false;
+        uint32_t op = cint(iop(in, 0)); return op >= dxil::OP_FMAX && op <= dxil::OP_UMIN;
+    }
+    HD_FAST static bool inline_imm(uint32_t v) { return v <= 64u || v >= 0xFFFFFFF0u || v == 0x3F000000u || v == 0xBF000000u || v == 0x3F800000u || v == 0xBF800000u || v == 0x40000000u || v == 0xC0000000u || v == 0x40800000u || v == 0xC0800000u || v == 0x3E22F983u; }
+    // Can outer `in` absorb min/max `im`? Without v_maxmin (RDNA2) a mixed pair needs constant, ordered bounds (v_med3).
+    HD_STAGE bool can_minmax3(const Inst& in, const Inst& im, uint32_t side, bool has_maxmin) const {
+        uint32_t o = cint(iop(in, 0)), i = cint(iop(im, 0)), c = iop(in, 2u - side); if (!minmax3_op(o, i)) return false;
+        uint32_t k = is_const(iop(im, 2)) ? iop(im, 2) : iop(im, 1); bool two = is_const(c) && is_const(k); uint32_t cv = two ? cbits(c) : 0u, kv = two ? cbits(k) : 0u;
+        if (((o ^ i) & 1u) == 0u || has_maxmin) return true;
+        bool omin = ((o - dxil::OP_FMAX) & 1u) != 0u; uint32_t lo = omin ? kv : cv, hi = omin ? cv : kv; if (!two) return false;
+        if (o >= dxil::OP_UMAX) return lo <= hi;
+        if (o >= dxil::OP_IMAX) return int32_t(lo) <= int32_t(hi);
+        // f32: only min(max(x, lo), hi) keeps the result for NaN
+        auto key = [](uint32_t v) -> int32_t { return (v & 0x80000000u) ? int32_t(0x80000000u - v) : int32_t(v); };
+        return omin && (lo & 0x7FFFFFFFu) <= 0x7F800000u && (hi & 0x7FFFFFFFu) <= 0x7F800000u && key(lo) <= key(hi);
+    }
+    // Does `in`, including anything fused into it, read v?
+    HD_STAGE bool reads_fused(const Inst& in, uint32_t v) const {
+        bool hit = false;
+        for_each_op(in, [&](uint32_t o) {
+            if (o == v) hit = true;
+            if (o >= nval || val[o].kind != V_INST || !is_skipped(val[o].lo)) return;
+            for_each_op(inst[val[o].lo], [&](uint32_t q) {
+                if (q == v) hit = true;
+                if (q < nval && val[q].kind == V_INST && is_skipped(val[q].lo)) for_each_op(inst[val[q].lo], [&](uint32_t t) { if (t == v) hit = true; });
+            });
+        });
+        return hit;
+    }
+    // Operands of an instruction fused at position p stay live until p
+    HD_STAGE void extend_fused(const Inst& im, uint32_t p) {
+        auto& lu = tmp.ra.last_use;
+        for_each_op(im, [&](uint32_t o) {
+            if (o >= nval) return;
+            if (p > lu[o]) lu[o] = uint16_t(p);
+            if (val[o].kind == V_INST && is_skipped(val[o].lo)) for_each_op(inst[val[o].lo], [&](uint32_t q) { if (q < nval && p > lu[q]) lu[q] = uint16_t(p); });
+        });
+    }
+    // Upper bound of a 32-bit value read as unsigned
+    HD_STAGE uint32_t umax(uint32_t v) const {
+        uint32_t op[6], c[6], n = 0; uint64_t m = 0xFFFFFFFFull;
+        for (; n < 6u; ++n) {
+            if (is_const(v)) { m = cint(v); break; }
+            if (v >= nval || val[v].kind != V_INST) break;
+            const Inst& d = inst[val[v].lo];
+            if (d.kind == I_CAST && d.op == 1u && is_b(val[iop(d, 0)].ty)) { m = 1; break; }
+            if (d.kind == I_CALL && d.n && d.fn < nfn && fn[d.fn].dxop) {
+                uint32_t k = cint(iop(d, 0));
+                if (k == dxil::OP_GTID && d.n >= 2u && cint(iop(d, 1)) < 3u) m = nt[cint(iop(d, 1))] - 1u;
+                else if (k == dxil::OP_FTID) m = uint64_t(nt[0]) * nt[1] * nt[2] - 1u;
+                else if (k == dxil::OP_CNTB) m = 32u;
+                else if (k == dxil::OP_UBFE && d.n >= 4u && is_const(iop(d, 1))) m = (1ull << (cint(iop(d, 1)) & 31u)) - 1u;
+                break;
+            }
+            if (d.kind != I_BINOP || is_f(d.ty) || is_64(d.ty) || !is_const(iop(d, 1))) break;
+            uint32_t k = cint(iop(d, 1));
+            if (d.op == 10u) { m = k; break; }
+            if (d.op == 5u && k) { m = k - 1u; break; }
+            if (d.op != 0u && d.op != 2u && d.op != 7u && d.op != 8u && !(d.op == 3u && k)) break;
+            op[n] = d.op; c[n] = k; v = iop(d, 0);
+        }
+        while (n--) {
+            uint32_t k = c[n];
+            if (op[n] == 0u) m += k; else if (op[n] == 2u) m *= k; else if (op[n] == 7u) m <<= (k & 31u); else if (op[n] == 8u) m >>= (k & 31u); else m /= k;
+            if (m > 0xFFFFFFFFull) m = 0xFFFFFFFFull;
+        }
+        return uint32_t(m);
+    }
+    // x / C and x % C in one block: the remainder becomes BINOP 13 = x - q * C, with q the quotient's value id
+    HD_STAGE void pair_divrem() {
+        auto is_dr = [&](const Inst& d) { return d.kind == I_BINOP && d.op >= 3u && d.op <= 6u && !is_f(d.ty) && !is_64(d.ty) && d.vid < nval && is_const(iop(d, 1)) && !is_const(iop(d, 0)); };
+        for (uint32_t i = 0; i < ninst; ++i) {
+            if (!is_dr(inst[i])) continue;
+            uint32_t c = cint(iop(inst[i], 1)); if (!(c & (c - 1u))) continue; // powers of two are cheaper apart
+            bool used = false;
+            for (uint32_t j = i + 1u; j < ninst && j < i + 64u && inst[j].bb == inst[i].bb; ++j) {
+                Inst &a = inst[i], &b = inst[j];
+                if (is_dr(b) && (a.op + 2u == b.op || b.op + 2u == a.op) && iop(a, 0) == iop(b, 0) && cint(iop(a, 1)) == cint(iop(b, 1))) {
+                    if (a.op >= 5u) { // remainder first: swap the two, unless something in between needs it
+                        if (used) continue;
+                        uint8_t t = a.op; a.op = b.op; b.op = t; uint16_t x = a.vid; a.vid = b.vid; b.vid = x; val[a.vid].lo = i; val[b.vid].lo = j;
+                    }
+                    b.op = 13; set_op(b, 1, a.vid); break;
+                }
+                if (b.kind == I_PHI) break;
+                for_each_op(b, [&](uint32_t o) { if (o == a.vid) used = true; });
+            }
+        }
     }
     // NVIDIA three-operand forms: IADD3, LEA, IMAD and arbitrary LOP3 tables
     HD_FAST bool fuse_nv(const Inst& in, const Inst& fm) const {
@@ -930,6 +1041,7 @@ struct IrState {
     }
 
     HD_STAGE bool alloc_regs(const RaCfg& cfg) {
+        if (cfg.amd) pair_divrem();
         const uint32_t first_r = cfg.first_r, lim_r = cfg.lim_r, max_tot = cfg.max_tot, cb_max = cfg.cb_max;
         auto& order = tmp.ra.order; auto& last_use = tmp.ra.last_use; auto& dpos = tmp.ra.dpos;
         auto& bs = tmp.ra.bs; auto& be = tmp.ra.be; auto& rp = tmp.ra.rp;
@@ -1056,6 +1168,22 @@ struct IrState {
         // FMA fusion (must check within original BB, update last_use in scheduled order[])
         for (uint32_t p = 0; p < nseq; ++p) {
             const Inst& in = inst[order[p]];
+            if (cfg.amd && is_minmax(in) && !is_skipped(order[p])) {
+                for (uint32_t side = 0; side < 2u; ++side) {
+                    uint32_t mv = iop(in, 1u + side); if (mv >= nval || val[mv].kind != V_INST || use_cnt[mv] != 1u) continue;
+                    const Inst& im = inst[val[mv].lo]; if (!is_minmax(im) || im.bb != in.bb || is_skipped(val[mv].lo) || !can_minmax3(in, im, side, cfg.maxmin)) continue;
+                    bool nested = false; for (uint32_t k = 1; k < 3u; ++k) { uint32_t o = iop(im, k); if (o < nval && val[o].kind == V_INST && is_skipped(val[o].lo)) nested = true; }
+                    if (nested) continue;
+                    mark_skip(val[mv].lo); extend_fused(im, p); break;
+                }
+                continue;
+            }
+            if (cfg.amd && is_dxop(in, dxil::OP_SAT) && in.n >= 2u) { // the clamp output modifier on the operation producing the value
+                uint32_t mv = iop(in, 1); if (mv >= nval || val[mv].kind != V_INST || use_cnt[mv] != 1u) continue;
+                const Inst& im = inst[val[mv].lo];
+                if (im.kind != I_BINOP || !is_f(im.ty) || !(im.fmf & 1u) || im.bb != in.bb || im.op > 3u || (im.op == 3u && is_const(iop(im, 0))) || is_skipped(val[mv].lo)) continue;
+                mark_skip(val[mv].lo); extend_fused(im, p); continue;
+            }
             if (!cfg.amd && in.kind == I_BINOP && is_b(in.ty) && in.op >= 10 && in.op <= 12) { // fold a comparison into the and/or/xor using it
                 for (uint32_t side = 0; side < 2u; ++side) {
                     uint32_t mv = iop(in, side); if (mv >= nval || val[mv].kind != V_INST || use_cnt[mv] != 1u) continue;
@@ -1070,7 +1198,7 @@ struct IrState {
                 for (int side = 0; side < 2; ++side) {
                     uint32_t mv = iop(in, side); if ((side && in.op == 7) || mv >= nval || val[mv].kind != V_INST || use_cnt[mv] != 1u) continue;
                     uint32_t mi = val[mv].lo; const Inst& fm = inst[mi];
-                    if (fm.kind != I_BINOP || fm.bb != in.bb || is_skipped(mi) || !(cfg.amd ? fuse_op(in.op, fm.op) != 0u : fuse_nv(in, fm))) continue;
+                    if (fm.kind != I_BINOP || fm.bb != in.bb || is_skipped(mi) || !(cfg.amd ? fuse_op(in.op, fm.op) != 0u && !(fm.op == 2 && is_shift_add(fm)) : fuse_nv(in, fm))) continue;
                     bool nested = false;
                     for (int k = 0; k < 2; ++k) { uint32_t o = iop(fm, k); if (o < nval && val[o].kind == V_INST && is_skipped(val[o].lo)) nested = true; }
                     if (nested) continue;
@@ -1113,8 +1241,8 @@ struct IrState {
                     if (sv_def < bs[ri] || sv_def > be[pr]) continue;
                     // Forbid coalescing if sv is a multi-inst op (I_CALL or div/rem) that reads phi.vid, or if inner backedge crosses sv_def
                     bool conflict = false;
-                    if (svi.kind == I_CALL || (svi.kind == I_BINOP && svi.op >= 3 && svi.op <= 6))
-                        for_each_op(svi, [&](uint32_t ov) { if (ov == phi.vid) conflict = true; });
+                    if (svi.kind == I_CALL || (svi.kind == I_BINOP && ((svi.op >= 3 && svi.op <= 6) || svi.op == 13 || (cfg.amd && is_mad64(svi)))))
+                        if (reads_fused(svi, phi.vid)) conflict = true;
                     for (uint32_t bi = ri; bi <= pr && !conflict; ++bi) {
                         uint64_t sm[4] = {succ[rpo[bi]][0], succ[rpo[bi]][1], succ[rpo[bi]][2], succ[rpo[bi]][3]};
                         for (uint32_t nx = bs_pop_first(sm); nx != 0xFFFFFFFFu; nx = bs_pop_first(sm))
@@ -1132,13 +1260,7 @@ struct IrState {
                                     if (mpr != 0xFFFFu && mpr >= rp[svi.bb]) conflict = true;
                                 }
                         } else if (q > sv_def) {
-                            for_each_op(qi, [&](uint32_t ov) {
-                                if (ov == phi.vid) conflict = true;
-                                if (ov < nval && val[ov].kind == V_INST && is_skipped(val[ov].lo)) {
-                                    const Inst& fm = inst[val[ov].lo];
-                                    if (iop(fm, 0) == phi.vid || iop(fm, 1) == phi.vid) conflict = true;
-                                }
-                            });
+                            if (reads_fused(qi, phi.vid)) conflict = true;
                         }
                     }
                     for (uint32_t c = 0; c < ncoal; ++c) if (coal_to[c] == phi.vid || coal_src[c] == sv) conflict = true;
@@ -1299,6 +1421,11 @@ struct IrState {
         }
         for (uint32_t p = 0; p < nseq; ++p) {
             uint32_t ii = order[p]; const Inst& in = inst[ii];
+            // A 64-bit multiply-add overwrites two registers: use the next one too if it is free right now
+            if (cfg.amd && p) if (const Inst& pi = inst[order[p - 1u]]; pi.vid < nval && !is_skipped(order[p - 1u]) && val[pi.vid].reg >= first_r && !is_64(pi.ty) && pi.kind == I_BINOP && !is_f(pi.ty) && (pi.op == 5 || pi.op == 6 || pi.op == 13 || is_mad64(pi))) {
+                uint32_t q = val[pi.vid].reg + 1u;
+                if (q < lim_r && rfree[q] < p) { rfree[q] = uint16_t(p); val[pi.vid].reg_hi = uint8_t(q); if (q + 1u > hi) hi = q + 1u; }
+            }
             if (nsg && (is_dxop(in, dxil::OP_BUF_STORE) || is_dxop(in, dxil::OP_RAW_STORE)) && in.fmf && !sg_base[in.fmf - 1u]) {
                 uint32_t n = in.bb >> 12, r = find_run(p, n, cfg.amd ? 1u : (n == 2u ? 2u : 4u)); sg_base[in.fmf - 1u] = r ? uint8_t(r) : uint8_t(0xFFu);
                 for (uint32_t q = 0; r && q < n; ++q) rfree[r + q] = uint16_t(p + 1u);

@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-基于 GPU 的批量 DXIL 到原生指令集（ISA）着色器编译器（约 4,490 行代码，Apache-2.0 协议，宿主程序零外部依赖）。可在 AMD（ROCm HIP）或 NVIDIA（CUDA）GPU 上并行将数千个 DirectX DXIL 计算着色器直接编译为**原生硬件二进制机器码**——支持 **AMD RDNA2/3/4 (`gfx1030`/`gfx1100`/`gfx1200`)** 与 **NVIDIA Turing/Ampere/Ada SASS (`sm_75`/`sm_80`/`sm_86`/`sm_89`)**，不经过 SPIR-V、不经过 PTX、无需驱动 JIT。
+基于 GPU 的批量 DXIL 到原生指令集（ISA）着色器编译器（约 4,750 行代码，Apache-2.0 协议，宿主程序零外部依赖）。可在 AMD（ROCm HIP）或 NVIDIA（CUDA）GPU 上并行将数千个 DirectX DXIL 计算着色器直接编译为**原生硬件二进制机器码**——支持 **AMD RDNA2/3/4 (`gfx1030`/`gfx1100`/`gfx1200`)** 与 **NVIDIA Turing/Ampere/Ada SASS (`sm_75`/`sm_80`/`sm_86`/`sm_89`)**，不经过 SPIR-V、不经过 PTX、无需驱动 JIT。
 
 ![端到端性能基准测试](docs/benchmark.svg)
 
@@ -41,8 +41,8 @@ make AMD_ARCH=gfx1100 CUDA_ARCH=sm_89
 ### 测试与基准测试
 
 ```bash
-make test                                                                      # 7/7 目标架构校验 + 20/20 RX 7900 XTX RDNA3 实机执行测试
-make test-sass                                                                 # 4/4 SASS 目标校验 + 20/20 RTX 4090 (sm_89) 与 RTX 2070 SUPER (sm_75) 实机执行测试
+make test                                                                      # 7/7 目标架构校验 + 21/21 RX 7900 XTX RDNA3 实机执行测试
+make test-sass                                                                 # 4/4 SASS 目标校验 + 21/21 RTX 4090 (sm_89) 与 RTX 2070 SUPER (sm_75) 实机执行测试
 make bench                                                                     # 端到端批量编译吞吐测试（256..16,384 着色器，RDNA3 & SASS）
 make build/ref_amdclang.hsaco build/bench_exec_eff && ./build/bench_exec_eff   # 生成的 RDNA3 指令执行性能 vs AMD LLVM -O3 -ffast-math
 ```
@@ -55,8 +55,8 @@ make build/ref_amdclang.hsaco build/bench_exec_eff && ./build/bench_exec_eff   #
 
 ## 测试套件合规性
 
-- **内置计算着色器实机测试集**（[`shaders/hlsl/`](shaders/hlsl/)）：**20/20 全部通过** **AMD RX 7900 XTX**（`gfx1100` `.hsaco`）、**NVIDIA RTX 4090**（`sm_89` 原生 `.cubin`，零 PTX / 零 JIT）以及 **NVIDIA RTX 2070 SUPER**（`sm_75` 原生 `.cubin`，零 PTX / 零 JIT）实机数值校验，且全部 7 个目标架构 **20/20** 反汇编零错误（`llvm-objdump` 验证 `gfx1030`/`gfx1100`/`gfx1200`，`nvdisasm` 验证 `sm_75`/`sm_80`/`sm_86`/`sm_89`，零 WAR 冒险）。
-  - `cs_atomic_cas`, `cs_atomic_hist`, `cs_bitfield_ops`, `cs_bitonic_compare`, `cs_bitops_hash`, `cs_bloom_threshold`, `cs_branch_select`, `cs_frustum_cull`, `cs_lighting_pbr`, `cs_loop_reduce`, `cs_mandelbrot`, `cs_matrix_skinning`, `cs_noise_fbm`, `cs_particle_sim`, `cs_raw_buffer`, `cs_sdf_raymarch`, `cs_sine_affine`, `cs_switch_material`, `cs_trig_suite`, `cs_vector_math`。
+- **内置计算着色器实机测试集**（[`shaders/hlsl/`](shaders/hlsl/)）：**21/21 全部通过** **AMD RX 7900 XTX**（`gfx1100` `.hsaco`）、**NVIDIA RTX 4090**（`sm_89` 原生 `.cubin`，零 PTX / 零 JIT）以及 **NVIDIA RTX 2070 SUPER**（`sm_75` 原生 `.cubin`，零 PTX / 零 JIT）实机数值校验，且全部 7 个目标架构 **21/21** 反汇编零错误（`llvm-objdump` 验证 `gfx1030`/`gfx1100`/`gfx1200`，`nvdisasm` 验证 `sm_75`/`sm_80`/`sm_86`/`sm_89`，零 WAR 冒险）。
+  - `cs_atomic_cas`, `cs_atomic_hist`, `cs_bitfield_ops`, `cs_bitonic_compare`, `cs_bitops_hash`, `cs_bloom_threshold`, `cs_branch_select`, `cs_const_divide`, `cs_frustum_cull`, `cs_lighting_pbr`, `cs_loop_reduce`, `cs_mandelbrot`, `cs_matrix_skinning`, `cs_noise_fbm`, `cs_particle_sim`, `cs_raw_buffer`, `cs_sdf_raymarch`, `cs_sine_affine`, `cs_switch_material`, `cs_trig_suite`, `cs_vector_math`。
 - **差分模糊测试（Differential Fuzzer）**：随机生成的 2,400 个含嵌套循环 / `switch` / 屏障的 HLSL 计算着色器中，**2,240/2,400** 在 RX 7900 XTX 上与标量 DXIL 参考解释器 **0 误差匹配**（其余 160 个显式返回不支持或资源超限）。
 - **对抗式实机探针测试集**：**53/53** 专项硬件探针（嵌套循环、PHI 合并交换、标量化循环边界/退出、64 位有符号除余与 CAS、`groupshared` LDS 与 `cmpxchg`、局部 `alloca` 数组、常量全局表、2D/3D `numthreads`、SM 6.6 `createHandleFromBinding`、多资源指针表、>64 基本块 CFG）在 RX 7900 XTX 上实机通过或显式拒绝不支持操作，**0 误编译**。
 - **[Microsoft DirectXShaderCompiler (DXC)](https://github.com/microsoft/DirectXShaderCompiler) `HLSLFileCheck` 官方计算着色器测试集**（213 个 SM 6.0–6.6 计算着色器）：**132/213** 成功编译为全部 7 个原生目标架构（**924/924** 产出通过 AMD `llvm-mc` 与 NVIDIA `nvdisasm -c` 零错误反汇编）——包含 DirectX 官方示例 `samples/MiniEngine/{AdaptExposure,FXAAResolveWorkQueue,Particle*Sort*,ParticleBinCulling}CS`、`samples/d3d11/{BC7Decode,ComputeShaderSort11*,FluidCS11_*,NBodyGravityCS11,OIT_CreatePrefixSum_Pass1_CS,ReduceToSingleCS,TessellatorCS40_*}` 以及 `samples/d3d12/d12_nBodyGravityCS`（其余 81 个均显式拒绝，无静默误编译：纹理/采样器描述符、Wave/Quad/导数操作、`f64`/`f16`/`i16` 标量算术及 SM 6.6 无绑定资源堆）。

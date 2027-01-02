@@ -315,5 +315,25 @@ static inline std::vector<ShaderCase> build_shader_cases() {
         }
         cs.push_back(std::move(c));
     }
+    /* 21. cs_const_divide (constant divisors, multiply-add and min/max chains, at the edges of the 32-bit range) */
+    {
+        ShaderCase c{"cs_const_divide", {N, 12345u, 0, 0}, {}, std::vector<uint32_t>(N, 0), std::vector<uint32_t>(N, 0), N, false, 0.0f};
+        const uint32_t edge[16] = {0u, 1u, 6u, 7u, 8u, 9u, 10u, 999u, 1000u, 0x7FFFFFFFu, 0x80000000u, 0x80000001u, 0xFFFFFFFFu, 0xFFFFFFFEu, 0xFFFFFFF6u, 0xFFFF0000u};
+        for (uint32_t i = 0; i < N; ++i) {
+            uint32_t x = i < 16u ? edge[i] : (i * 2654435761u) >> (i & 15u);
+            int32_t s = int32_t(x);
+            c.srv.push_back(x);
+            uint32_t h = (x / 7u) ^ ((x % 7u) * 3u);
+            h = h * 31u + (x / 10u);
+            h = h * 31u + (x % 1000u);
+            h = h * 31u + ((x >> 16) / 10u) + ((x >> 16) % 10u);
+            h = h * 31u + uint32_t(s / 7) + uint32_t(s % -10);
+            h = h * 31u + uint32_t(s / -641);
+            h = h * 747796405u + 2891336453u;
+            h ^= x * 12345u + 0x40000000u;
+            c.expect[i] = h + uint32_t(std::min(std::max(s, -1000), 70000)) + std::max(std::min(x, 5000u), 17u);
+        }
+        cs.push_back(std::move(c));
+    }
     return cs;
 }

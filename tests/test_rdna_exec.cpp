@@ -128,7 +128,7 @@ int main() {
         if (all_t[ti] == GPUSC_TARGET_RDNA3) { r3_gpu = hip ? og : oc; rr3_gpu = hip ? rg : rc; }
     }
     if (fails) return 1;
-    std::printf("[PASS] 7/7 targets (RDNA2/3/4 + sm_75/80/86/89) x 20 shaders compiled bit-exact on %s\n", hip ? "AMD GPU == CPU" : "CPU");
+    std::printf("[PASS] 7/7 targets (RDNA2/3/4 + sm_75/80/86/89) x 21 shaders compiled bit-exact on %s\n", hip ? "AMD GPU == CPU" : "CPU");
 
     HipRunner runner;
     if (hip && runner.init()) {
